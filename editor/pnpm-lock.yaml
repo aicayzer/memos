@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@aicayzer/inkkit':
-        specifier: 0.7.16
-        version: 0.7.16
+        specifier: 0.7.17
+        version: 0.7.17
     devDependencies:
       '@types/node':
         specifier: ^26.6.2
@@ -36,8 +36,8 @@ importers:
 
 packages:
 
-  '@aicayzer/inkkit@0.7.16':
-    resolution: {integrity: sha512-wgmzx7qv4NS8lxMIGNZbIRirAHHogSoyKSJJlJxaKHlN0edfaqdCkxCmOUFMM3+g/cjmFRr81U6tJGGHqkmJ7Q==}
+  '@aicayzer/inkkit@0.7.17':
+    resolution: {integrity: sha512-4qN5N1pm5AOBWhkSTwjuQyv9MiS12OCp5+3RKz5w7s4dCPyICF62So7i6+nkXT0KDBYe3s+0j0jJLAS4+9ieQQ==}
     engines: {node: '>=26'}
 
   '@asamuzakjp/css-color@7.0.0':
@@ -758,7 +758,7 @@ packages:
 
 snapshots:
 
-  '@aicayzer/inkkit@0.7.16': {}
+  '@aicayzer/inkkit@0.7.17': {}
 
   '@asamuzakjp/css-color@7.0.0':
     dependencies:
