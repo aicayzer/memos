@@ -88,9 +88,10 @@ afterAll(async () => {
   await inkkit.destroy()
 })
 
-// Indented code, a fence that opens a list item, a fence inside one, and paragraphs InkKit keeps as
-// literal Markdown (an unresolved reference, inline HTML): the places a person types in a memo
-// written with Windows line endings.
+// Indented code, a fence that opens a list item, a fence inside one, blocks InkKit keeps as literal
+// Markdown (a footnote reference without a definition, an HTML block), and paragraphs it formats
+// around plain brackets and inline HTML: the places a person types in a memo written with Windows
+// line endings.
 const memo = [
   '# Notes',
   '',
@@ -114,6 +115,10 @@ const memo = [
   '    indented code',
   '',
   'Plain paragraph',
+  '',
+  'A note[^gone].',
+  '',
+  '<div>block</div>',
   '',
   'A [full][ref] note.',
   '',
@@ -176,11 +181,18 @@ describe('typing into a memo with Windows line endings', () => {
     ],
     [
       'a paragraph kept as literal Markdown',
-      'A [full][ref] note.',
+      'A note[^gone].',
       ' *a* _b_ [c] <d> `e` #f',
+      inPlace('A note[^gone].'),
+    ],
+    ['an HTML block', '<div>block</div>', ' *a* _b_ [c] <d>', inPlace('<div>block</div>')],
+    [
+      'a paragraph with plain brackets',
+      'A [full][ref] note.',
+      'Zed',
       inPlace('A [full][ref] note.'),
     ],
-    ['a paragraph holding inline HTML', 'there.', ' *a* _b_ [c] <d>', inPlace('there.')],
+    ['a paragraph holding inline HTML', 'there.', 'Zed', inPlace('there.')],
   ]
 
   for (const [name, after, typed, saves] of places)
@@ -558,7 +570,7 @@ describe('the page', () => {
 })
 
 describe('Memos editing preferences and block commands', () => {
-  it('disables smart punctuation and slash commands without note suggestions', () => {
+  it('disables smart punctuation and slash commands without note suggestions or front matter properties', () => {
     expect(options).toMatchObject({
       textInput: {
         smartPunctuation: false,
@@ -570,6 +582,8 @@ describe('Memos editing preferences and block commands', () => {
       slashMenu: { enabled: false },
     })
     expect(options).not.toHaveProperty('wikiLinks')
+    // Front matter reaches the editor only from another app's file, so it shows as written.
+    expect(options!.display).not.toHaveProperty('frontMatter')
   })
 
   const preferences = {
