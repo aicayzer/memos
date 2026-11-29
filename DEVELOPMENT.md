@@ -42,30 +42,24 @@ A test that needs another app in front, such as the global shortcut test, activa
 
 ## Continuous integration
 
-Pull requests run `.github/workflows/ci.yml` on hosted workers. Pushes to `main` do not run it, because branch protection requires an up-to-date branch, so the merged tree is the tested tree. You can start it by hand with `workflow_dispatch`.
+Pull requests run `.github/workflows/ci.yml` on GitHub-hosted workers; a public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. Pushes to `main` do not run it, because branch protection requires an up-to-date branch, so the merged tree is the tested tree. You can start it by hand with `workflow_dispatch`. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly; the Swift sources are not scanned.
 
 | Job | Runs on | What it checks |
 | --- | --- | --- |
 | `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff. A change to only prose, `design/`, `marfa/`, `.codex/` or `.gitignore` runs no lane below. |
 | `Editor` | Linux | Format, typecheck, tests and build of `editor/` |
-| `App` | macOS | Generated project is current, build, `Full` plan, Release build |
-| `UI` | macOS | `UI` plan |
+| `App` | macOS | Generated project is current, build, `Full` plan, Release build. Starts when `Editor` passes. |
+| `UI` | macOS | `UI` plan. Starts when `Editor` passes. |
 | `CI result` | Linux | The one required check. It passes when every lane succeeded or was skipped by scope. |
 
-A new push cancels the running checks of its pull request. A draft pull request runs only `Editor`; mark it ready to run the rest. Logs and result bundles upload only on failure and expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
+A new push cancels the running checks of its pull request. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. Logs and result bundles upload only on failure and expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
+
+A test that fails once is retried once in `App` and `UI` (`-retry-tests-on-failure -test-iterations 2`). The run shows a `Flaky test` warning and a line in its summary for each test that passed only on the retry, and a test that fails twice fails the run. A flaky test needs an issue and a fix at its cause.
 
 ### Run times
 
-Before this policy (30 October 2026):
+Measured over pull request runs from 31 October to 29 November 2026:
 
-- A pull request ran one `Editor` job, then one `App` job of about 12 minutes, and `main` ran the same again for about 11 minutes.
-- The editor built about 5 times per `App` run.
-- The global shortcut test spent about 30 seconds waiting for idle after its keys.
-- `EditorPolishTests` never ran, because the window gate was set for other suites only.
-
-After (31 October 2026):
-
-- A pull request runs `Changes`, then `Editor` (under 30 seconds), `App` (about 4 minutes) and `UI` (about 7 minutes) in parallel, so it finishes in about 7 minutes. `main` does not run again.
-- A pull request that changes only prose runs `Changes` and `CI result` and no build.
-- The editor builds once per run.
+- A pull request that changes only prose runs `Changes` and the roll-up in under 20 seconds.
+- Otherwise `Editor` takes under 30 seconds, `App` about 5 minutes (90th percentile 7) and `UI` about 8.5 minutes (90th percentile 9.7), and the two macOS lanes run in parallel once `Editor` has passed.
 - The global shortcut test still waits about 10 seconds for each key it sends to another app while Memos takes the key: XCTest waits for the targeted app to become idle, and no setting removes the wait. Keep such keys to a minimum in new tests.
