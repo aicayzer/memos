@@ -1,6 +1,6 @@
 # Offline editor bridge
 
-The app bootstrap consumes `@aicayzer/inkkit` and bundles its JavaScript and CSS into one offline HTML file. The native app owns document identity, generation, storage, appearance, and keyboard bindings. InkKit owns editing, preservation, tables, and clipboard conversion.
+The app bootstrap consumes `@withmarfa/inkkit` and bundles its JavaScript and CSS into one offline HTML file. The native app owns document identity, generation, storage, appearance, and keyboard bindings. InkKit owns editing, preservation, tables, and clipboard conversion.
 
 The editor build generates host dependency notices and copies Inkkit's license and notices into `dist/licenses/`. The native build includes that directory alongside the offline page and `editor-version.json`, which records the bundled package version for diagnostic reports.
 

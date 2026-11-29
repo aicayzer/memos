@@ -1,6 +1,6 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 
-const packageDist = new URL('.', import.meta.resolve('@aicayzer/inkkit/core'))
+const packageDist = new URL('.', import.meta.resolve('@withmarfa/inkkit/core'))
 await mkdir('dist/licenses', { recursive: true })
 for (const [source, destination] of [
   ['../LICENSE', 'INKKIT-LICENSE.txt'],
