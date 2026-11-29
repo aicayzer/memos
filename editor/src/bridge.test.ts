@@ -939,3 +939,6 @@ describe('native find controls', () => {
     })
   })
 })
+
+const   badlyFormatted  =  {a:1,b:2}
+export {badlyFormatted}
