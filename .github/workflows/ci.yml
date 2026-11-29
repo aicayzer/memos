@@ -109,24 +109,12 @@ jobs:
           xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
             -derivedDataPath build $SIGNING build-for-testing > build.log 2>&1 \
             || { grep -E 'error:' build.log | sort -u | head -40; exit 1; }
-      # A test that fails once is retried once and reported, never hidden.
       - name: Unit and window tests
         run: |
           xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
             -derivedDataPath build -testPlan Full -resultBundlePath build/Full.xcresult \
-            -retry-tests-on-failure -test-iterations 2 \
             $SIGNING test-without-building > test.log 2>&1 \
             || { grep -E 'error:|failed' test.log | sort -u | head -40; exit 1; }
-      - name: Report retried tests
-        if: always()
-        run: |
-          [ -d build/Full.xcresult ] || exit 0
-          xcrun xcresulttool get test-results tests --path build/Full.xcresult --compact |
-            jq -r '.. | objects | select(.nodeType? == "Test Case" and .result == "Passed" and any(.children[]?; .nodeType == "Repetition" and .result == "Failed")) | .nodeIdentifierURL // .name' |
-            while read -r test; do
-              echo "::warning title=Flaky test::$test failed once and passed on its retry"
-              echo "Flaky: $test" >> "$GITHUB_STEP_SUMMARY"
-            done
       - name: Build Release app
         run: |
           xcodebuild -quiet -project Memos.xcodeproj -scheme Memos -configuration Release \
@@ -173,20 +161,9 @@ jobs:
           sudo /usr/sbin/DevToolsSecurity -enable
           xcodebuild -project 'Memos.xcodeproj' -scheme 'Memos UI Tests' -configuration Debug \
             -destination 'platform=macOS' -derivedDataPath build-ui -resultBundlePath build-ui/Interactions.xcresult \
-            -retry-tests-on-failure -test-iterations 2 \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             test > ui.log 2>&1 \
             || { grep -E 'error:|failed' ui.log | sort -u | head -40; exit 1; }
-      - name: Report retried tests
-        if: always()
-        run: |
-          [ -d build-ui/Interactions.xcresult ] || exit 0
-          xcrun xcresulttool get test-results tests --path build-ui/Interactions.xcresult --compact |
-            jq -r '.. | objects | select(.nodeType? == "Test Case" and .result == "Passed" and any(.children[]?; .nodeType == "Repetition" and .result == "Failed")) | .nodeIdentifierURL // .name' |
-            while read -r test; do
-              echo "::warning title=Flaky test::$test failed once and passed on its retry"
-              echo "Flaky: $test" >> "$GITHUB_STEP_SUMMARY"
-            done
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
