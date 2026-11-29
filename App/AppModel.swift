@@ -356,6 +356,13 @@ final class AppModel {
         }
     }
 
+    /// A memo deleted in Marfa while it had changes here comes back as a new memo; the open memo and the
+    /// history follow it like a conversion's new IDs.
+    func followRecreatedMemos() async {
+        guard let library = store as? LibraryStore else { return }
+        await followMovedIDs(await library.takeRecreated())
+    }
+
     func start() async {
         await refreshStorage()
         guard current == nil else { return }
@@ -845,6 +852,7 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             await refreshStorage()
+            await followRecreatedMemos()
             storeGeneration += 1
             guard let id = current?.id else { return }
             // Flush against the loaded revision; a conflict keeps both versions before any reload.

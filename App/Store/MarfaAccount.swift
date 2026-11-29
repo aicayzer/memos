@@ -25,11 +25,26 @@ enum MarfaAccount {
     }
 
     /// The kept sign-in, only when it approved every scope Memos asks for. One that approved fewer, or was made
-    /// for another item type, counts as no sign-in, so the person is asked to sign in again.
-    static func credential(server: URL, type: String, keychain: Keychain = .system) -> Credential? {
-        guard let credential = try? authorization(server: server, type: type, keychain: keychain).credential(),
-              place(server: server, type: type).isGranted(by: credential.scopes) else { return nil }
-        return credential
+    /// for another item type, counts as no sign-in, so the person is asked to sign in again. A keychain that
+    /// can't be read throws `KeychainUnreadable`, which is not the same as no sign-in.
+    static func credential(server: URL, type: String, keychain: Keychain = .system) throws -> Credential? {
+        let kept: Credential?
+        do { kept = try authorization(server: server, type: type, keychain: keychain).credential() }
+        catch { throw KeychainUnreadable(underlying: error) }
+        guard let kept, isGranted(kept, type: type) else { return nil }
+        return kept
+    }
+
+    /// Whether a sign-in approved every scope Memos asks for to keep memos of `type`.
+    static func isGranted(_ credential: Credential, type: String) -> Bool {
+        MarfaPlace(server: "", type: type, tier: MarfaPlace.defaultTier, tags: MarfaPlace.defaultTags, store: "").isGranted(by: credential.scopes)
+    }
+
+    struct KeychainUnreadable: LocalizedError {
+        let underlying: any Error
+        var errorDescription: String? {
+            "Memos couldn't read your Marfa sign-in from the keychain: \(underlying.localizedDescription) Unlock the keychain, then try again."
+        }
     }
 
     /// `MARFA_API_URL` and `MARFA_API_KEY` stand in for a sign-in and keep the keychain out of the run.
@@ -37,20 +52,20 @@ enum MarfaAccount {
     static let connect: LibraryStore.Connector = { place in
         if let server = try Server.fromEnvironment() { return server }
         guard !AppDelegate.isTestHost, let url = URL(string: place.server),
-              let credential = credential(server: url, type: place.type) else { return nil }
+              let credential = try credential(server: url, type: place.type) else { return nil }
         return try? Server(url: url, credential: credential)
     }
 
     /// Whether a sign-in can be used without asking the person, from the environment or the keychain.
-    static func isSignedIn(server: URL, type: String) -> Bool {
+    static func isSignedIn(server: URL, type: String) throws -> Bool {
         if (try? Server.fromEnvironment()) != nil { return true }
-        return credential(server: server, type: type) != nil
+        return try credential(server: server, type: type) != nil
     }
 
     @MainActor
-    static func signIn(server: URL, type: String) async throws {
+    static func signIn(server: URL, type: String) async throws -> Credential {
         let anchor = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? ASPresentationAnchor()
-        _ = try await authorization(server: server, type: type).signIn(presentingFrom: anchor)
+        return try await authorization(server: server, type: type).signIn(presentingFrom: anchor)
     }
 
     static func startDeviceSignIn(server: URL, type: String) async throws -> DeviceSignIn {

@@ -72,6 +72,7 @@ extension AppModel {
         storageError = nil
         do {
             storageStatus = try await library.convert(toMarkdown: enabled, parent: parent, bookmark: bookmark)
+            await followRecreatedMemos()
             storageNotice = "Storage updated and verified."
             didConvertStorage()
         } catch { storageError = error.localizedDescription }
@@ -89,6 +90,10 @@ extension AppModel {
             storageStatus = move.status
             await followMovedIDs(move.remapped)
             storageNotice = "Your memos are in Marfa. Changes are sent whenever Marfa can be reached."
+            if move.keptApart > 0 {
+                let memos = move.keptApart == 1 ? "1 memo was" : "\(move.keptApart) memos were"
+                storageNotice! += " \(memos) changed in Marfa after you last changed them here, so Marfa's version stays and your text is in a separate memo."
+            }
             didConvertStorage()
         } catch { storageError = error.localizedDescription }
         marfaStatus = await library.marfaStatus()
@@ -347,9 +352,9 @@ private struct MarfaSetupView: View {
                         Text("Library").tag(MarfaPlace.Tier.library)
                         Text("Feed").tag(MarfaPlace.Tier.feed)
                     }
-                    TextField("Tags", text: $tags)
+                    TextField("Tags for New Memos", text: $tags, prompt: Text("None"))
                 } footer: {
-                    Text("Each memo is one item of this type, with these tags. Memos shows only the items that have every tag. With no tags, Memos uses “\(MarfaPlace.defaultTags.joined(separator: ", "))”.")
+                    Text("Every note of this type in this tier is a memo, whichever app made it. New memos get these tags.")
                 }
                 if let serverURL, !itemType.isEmpty {
                     if signedIn {
@@ -359,7 +364,7 @@ private struct MarfaSetupView: View {
                     }
                 }
                 Section {
-                    Text("Memos already in Marfa stay there and appear alongside yours. A memo that came from Marfa gets the changes you made on this Mac. Memos needs to reach Marfa to move your memos.")
+                    Text("Notes already there appear in Memos too. A memo that came from Marfa keeps whichever version changed last; if both changed, Marfa's version stays and yours becomes a separate memo. Every other memo is added as new. Memos needs to reach Marfa to move your memos.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -386,7 +391,11 @@ private struct MarfaSetupView: View {
 
     private func checkSignIn() {
         guard let serverURL, !itemType.isEmpty else { signedIn = false; return }
-        signedIn = MarfaAccount.isSignedIn(server: serverURL, type: itemType)
+        do { signedIn = try MarfaAccount.isSignedIn(server: serverURL, type: itemType) }
+        catch {
+            signedIn = false
+            model.storageError = MarfaAccount.message(for: error)
+        }
     }
 }
 
@@ -441,7 +450,7 @@ private struct MarfaSignInControls: View {
                             let sign = try await MarfaAccount.startDeviceSignIn(server: server, type: type)
                             deviceSignIn = sign
                             defer { deviceSignIn = nil }
-                            _ = try await sign.credential()
+                            return try await sign.credential()
                         }
                     }
                 }
@@ -457,14 +466,15 @@ private struct MarfaSignInControls: View {
         }
     }
 
-    private func run(_ body: @escaping @MainActor () async throws -> Void) {
+    /// Checks the scopes of the credential the sign-in returned, not whatever the keychain holds.
+    private func run(_ body: @escaping @MainActor () async throws -> Credential) {
         working = true
         error = nil
         Task { @MainActor in
             defer { working = false }
             do {
-                try await body()
-                guard MarfaAccount.isSignedIn(server: server, type: type) else {
+                let credential = try await body()
+                guard MarfaAccount.isGranted(credential, type: type) else {
                     self.error = "Marfa allowed Memos less than it needs to keep your memos. Sign in again and allow everything Memos asks for."
                     return
                 }

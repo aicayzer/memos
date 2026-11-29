@@ -16,7 +16,7 @@ enum StorageError: LocalizedError {
         case .invalid(let message): message
         case .conflict(let url?): "This memo changed elsewhere. Your edit was saved separately in \(url.path). Reload the memo before editing again."
         case .conflict(nil): "This memo changed elsewhere. Your edit was saved separately. Reload the memo before editing again."
-        case .changedDuringConversion: "Files changed during conversion. Your storage setting has not changed. Try again after the other editor finishes saving."
+        case .changedDuringConversion: "Your memos changed during the conversion. Your storage setting has not changed. Try again once nothing else is saving them."
         }
     }
 }
@@ -36,10 +36,12 @@ struct StorageStatus: Sendable {
     var markdown: Bool { mode == .markdown }
 }
 
-/// What a move into Marfa did: the storage now, and each memo that had to take a new ID, old to new.
+/// What a move into Marfa did: the storage now, each memo that took a new ID, old to new, and how many memos
+/// Marfa had changed after this Mac had, where this Mac's text became a separate memo.
 struct MarfaMove: Sendable {
     var status: StorageStatus
     var remapped: [Memo.ID: Memo.ID]
+    var keptApart: Int
 }
 
 /// Every operation rereads the committed location under one process-shared lock. Conversion builds an
@@ -62,6 +64,8 @@ actor LibraryStore: MemoStore, ImageStore {
     private var scopeData: Data?
     private var marfa: MarfaMemoStore?
     private var opening: Task<MarfaMemoStore, Error>?
+    /// Memos a move out of Marfa recreated from lost text, old ID to new, until the app takes them.
+    private var recreated: [Memo.ID: Memo.ID] = [:]
     /// Some volumes keep coarse timestamps, so two writes in one tick can leave a file looking unchanged. A
     /// snapshot is trusted only when every file in it last changed at least this long before it was taken.
     private let settleTime: Duration
@@ -77,6 +81,8 @@ actor LibraryStore: MemoStore, ImageStore {
         var recovery: String?
         var marfa: MarfaPlace?
         var retiredMarfa: MarfaPlace?
+        /// When these memos came out of Marfa. A memo this Mac last changed no later than then is unchanged here.
+        var leftMarfa: Date?
     }
 
     private struct IndexedFile: Codable, Equatable {
@@ -175,14 +181,54 @@ actor LibraryStore: MemoStore, ImageStore {
 
     /// Closes the copy so the next use opens it again with whatever sign-in the connector now finds.
     func reconnectMarfa() async {
-        let store = marfa
+        if let opening { _ = try? await opening.value }
+        guard let store = marfa else { return }
         marfa = nil
-        await store?.close()
+        recreated.merge(await store.takeRecreated()) { $1 }
+        await store.close()
+    }
+
+    /// Memos recreated from text Marfa didn't keep, because they were deleted there, old ID to new, so the app
+    /// can follow them. Each is told once.
+    func takeRecreated() async -> [Memo.ID: Memo.ID] {
+        var moved = recreated
+        recreated.removeAll()
+        if let marfa { moved.merge(await marfa.takeRecreated()) { $1 } }
+        return moved
+    }
+
+    /// The writes of the current Marfa library that its server has not taken. They are read under the copy's
+    /// writer lock, so the open copy is closed first; the next use opens it again.
+    func marfaUnsent() async throws -> UnsentWrites? {
+        guard let place = try locked({ try committed() }).marfa else { return nil }
+        await reconnectMarfa()
+        return try await WorkingCopy.unsentWrites(in: URL(fileURLWithPath: place.store))
+    }
+
+    /// Stops keeping memos in Marfa without copying them to this Mac: removes the working copy, losing exactly the
+    /// unsent writes the person agreed to, and starts an empty library inside Memos. The memos in Marfa stay, and
+    /// the storage from before the move stays the recovery copy. To keep a copy instead, convert out of Marfa first,
+    /// then forget the retired copy.
+    func leaveMarfa(confirming unsent: UnsentWrites) async throws -> StorageStatus {
+        guard let place = try locked({ try committed() }).marfa else { return try status() }
+        await reconnectMarfa()
+        let url = URL(fileURLWithPath: place.store)
+        try await WorkingCopy.remove(store: url, confirming: unsent)
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        return try locked {
+            let current = try committed()
+            guard current.marfa == place else { throw StorageError.changedDuringConversion }
+            let status = try writeGeneration([], images: [], read: { _ in Data() }, toMarkdown: false, parent: nil, bookmark: nil,
+                                             recovery: current.recovery, retiredMarfa: current.retiredMarfa, leftMarfa: nil) {}
+            if current.retiredMarfa == nil { try? FileManager.default.removeItem(at: marfaCache) }
+            return status
+        }
     }
 
     /// Moves every memo into a new working copy of a person's Marfa, filled from the server first, then reads
-    /// them back and compares them, images included, before switching. A memo Marfa already holds is edited to
-    /// match this Mac, and memos only in Marfa stay. The current files stay as the recovery copy.
+    /// them back and compares them, images included, before switching. A memo Marfa holds takes the later
+    /// change; every other memo gets a new ID; items already there stay and show as memos. The current files
+    /// stay as the recovery copy.
     func convertToMarfa(server: String, type: String = MarfaPlace.defaultType, tier: MarfaPlace.Tier = MarfaPlace.defaultTier,
                         tags: [String] = MarfaPlace.defaultTags) async throws -> MarfaMove {
         try MarfaPlace.check(tags: tags)
@@ -205,6 +251,7 @@ actor LibraryStore: MemoStore, ImageStore {
            !unsent.writes.isEmpty {
             throw StorageError.invalid("Memos still has changes from your earlier Marfa library that weren't sent. Sign out of Marfa in Settings first.")
         }
+        let bases = await Self.bodies(in: source.retiredMarfa, server: server, of: sourceEntries.map(\.memo.id))
         let generation = UUID()
         let folder = root.appending(path: "marfa").appending(path: String(generation.uuidString.lowercased().prefix(8)))
         let place = MarfaPlace(server: server, type: type, tier: tier, tags: tags, store: folder.appending(path: "memos.marfa").path)
@@ -219,26 +266,25 @@ actor LibraryStore: MemoStore, ImageStore {
             for (path, data) in images { try await store.keep(data, at: path) }
             // Oldest first, so the order by last change survives every memo being written now.
             let ordered = sourceEntries.map(\.memo).sorted { ($0.updatedAt, $0.createdAt, $0.id.uuidString) < ($1.updatedAt, $1.createdAt, $1.id.uuidString) }
-            var ids: [Memo.ID: Memo.ID] = [:]
-            var created: Set<Memo.ID> = []
+            var brought: [(memo: Memo, as: MarfaMemoStore.Brought)] = []
             for memo in ordered {
-                // Marfa takes only version 7 IDs; an older memo gets one from its creation date.
-                var id = memo.id.isVersion7 ? memo.id : UUID.v7(at: memo.createdAt)
-                var brought = try await store.bring(memo, as: id)
-                if brought == .idTaken {
-                    id = UUID.v7(at: memo.createdAt)
-                    brought = try await store.bring(memo, as: id)
-                }
-                guard brought != .idTaken else { throw StorageError.invalid("“\(memo.title)” couldn't be given an ID in Marfa. Storage has not changed.") }
-                ids[memo.id] = id
-                if brought == .created { created.insert(id) }
+                brought.append((memo, try await store.bring(memo, base: bases[memo.id], leftMarfa: source.leftMarfa)))
             }
             // Memos only in Marfa stay and show alongside, so only this Mac's memos are compared.
-            for memo in ordered {
-                guard let id = ids[memo.id], let copy = try await store.get(id), copy.markdown == memo.markdown, copy.favorite == memo.favorite,
-                      !created.contains(id) || copy.createdAt == Self.milliseconds(memo.createdAt) else {
-                    throw StorageError.invalid("“\(memo.title)” didn't match in Marfa. Storage has not changed.")
+            for (memo, outcome) in brought {
+                let matches: Bool
+                switch outcome {
+                case .created(let id):
+                    matches = try await store.get(id).map { Self.isCopy($0, of: memo) } ?? false
+                case .updated:
+                    matches = try await store.get(memo.id).map { $0.markdown == memo.markdown && $0.favorite == memo.favorite } ?? false
+                case .keptMarfa:
+                    matches = try await store.get(memo.id) != nil
+                case .keptBoth(let id):
+                    let separate = try await store.get(id).map { Self.isCopy($0, of: memo) } ?? false
+                    matches = try await store.get(memo.id) != nil && separate
                 }
+                guard matches else { throw StorageError.invalid("“\(memo.title)” didn't match in Marfa. Storage has not changed.") }
             }
             for (path, data) in images {
                 guard await store.holdsImage(path), try await store.imageBytes(path, title: path) == data else {
@@ -262,14 +308,41 @@ actor LibraryStore: MemoStore, ImageStore {
             await store.start()
             await store.requestDrain()
             if let retired = source.retiredMarfa { try? await forget(retired) }
-            return MarfaMove(status: status, remapped: ids.filter { $0.key != $0.value })
+            var remapped: [Memo.ID: Memo.ID] = [:]
+            var keptApart = 0
+            for (memo, outcome) in brought {
+                if case .created(let id) = outcome { remapped[memo.id] = id }
+                if case .keptBoth = outcome { keptApart += 1 }
+            }
+            return MarfaMove(status: status, remapped: remapped, keptApart: keptApart)
         } catch {
             await store.close()
             let url = URL(fileURLWithPath: place.store)
             if let unsent = try? await WorkingCopy.unsentWrites(in: url) { try? await WorkingCopy.remove(store: url, confirming: unsent) }
             try? FileManager.default.removeItem(at: folder)
+            // The images were copied into the cache for this move; only a Marfa library would still use them.
+            if let location = try? locked({ try committed() }), location.marfa == nil, location.retiredMarfa == nil {
+                try? FileManager.default.removeItem(at: marfaCache)
+            }
             throw error
         }
+    }
+
+    private static func isCopy(_ copy: Memo, of memo: Memo) -> Bool {
+        copy.markdown == memo.markdown && copy.favorite == memo.favorite && copy.createdAt == milliseconds(memo.createdAt)
+    }
+
+    /// The bodies the retired working copy holds for these memos: what Marfa had when the memos last left it,
+    /// before any change made on this Mac since. Empty when that copy is gone or was another server's.
+    private static func bodies(in retired: MarfaPlace?, server: String, of ids: [Memo.ID]) async -> [Memo.ID: String] {
+        guard let retired, retired.server == server, let copy = try? await WorkingCopy.openReader(store: URL(fileURLWithPath: retired.store))
+        else { return [:] }
+        var bodies: [Memo.ID: String] = [:]
+        for id in ids where id.isVersion7 {
+            if let item = try? await copy.items.get(id.marfaID), let body = item.properties["body"]?.string { bodies[id] = body }
+        }
+        await copy.close()
+        return bodies
     }
 
     /// The writes of the Marfa library the memos were moved back from that its server has not taken.
@@ -314,17 +387,16 @@ actor LibraryStore: MemoStore, ImageStore {
     }
 
     /// Uses a Markdown folder Memos made as the library, converting nothing. The current library stays as
-    /// the recovery copy, unless the folder is the current library moved elsewhere, so no longer where it was.
+    /// the recovery copy, unless the folder is the current library, chosen again to restore access or moved
+    /// elsewhere, so no longer where it was.
     func useFolder(_ folder: URL) throws -> StorageStatus {
         try locked {
             let current = try committed()
             guard current.marfa == nil else { throw StorageError.invalid("Move your memos back to this Mac before choosing a folder.") }
-            if current.markdown, folder.standardizedFileURL.path == URL(fileURLWithPath: current.path).standardizedFileURL.path {
-                return statusOf(current)
-            }
+            let same = folder.standardizedFileURL.path == URL(fileURLWithPath: current.path).standardizedFileURL.path
             let (generation, _) = try library(in: folder)
             var location: Location
-            if current.markdown, current.generation == generation, !FileManager.default.fileExists(atPath: current.path) {
+            if current.markdown, current.generation == generation, same || !FileManager.default.fileExists(atPath: current.path) {
                 location = current
                 location.path = folder.path
             } else {
@@ -471,7 +543,8 @@ actor LibraryStore: MemoStore, ImageStore {
             let folder = directory(source)
             return try writeGeneration(sourceEntries.map(\.memo), images: try imagePaths(in: folder, memos: sourceEntries.map(\.memo)),
                                        read: { try Data(contentsOf: folder.appending(path: $0)) }, toMarkdown: enabled, parent: parent,
-                                       bookmark: bookmark, recovery: source.path, retiredMarfa: source.retiredMarfa) {
+                                       bookmark: bookmark, recovery: source.path, retiredMarfa: source.retiredMarfa,
+                                       leftMarfa: source.leftMarfa) {
                 guard try fingerprints(source) == fingerprint else { throw StorageError.changedDuringConversion }
             }
         }
@@ -480,6 +553,7 @@ actor LibraryStore: MemoStore, ImageStore {
     private func convert(from store: MarfaMemoStore, toMarkdown enabled: Bool, parent: URL?, bookmark: Data?) async throws -> StorageStatus {
         let place = store.place
         await store.freeze()
+        recreated.merge(await store.takeRecreated()) { $1 }
         do {
             let memos = try await store.allMemos()
             var images: [String: Data] = [:]
@@ -488,10 +562,12 @@ actor LibraryStore: MemoStore, ImageStore {
                     images[path] = try await store.imageBytes(path, title: memo.title)
                 }
             }
+            // Text Marfa answered without keeping since the freeze would be left in the retired copy.
+            guard try await !store.holdsLostText() else { throw StorageError.changedDuringConversion }
             let status = try locked {
                 guard try committed().marfa == place else { throw StorageError.changedDuringConversion }
                 return try writeGeneration(memos, images: Set(images.keys), read: { images[$0]! }, toMarkdown: enabled, parent: parent,
-                                           bookmark: bookmark, recovery: place.store, retiredMarfa: place) {}
+                                           bookmark: bookmark, recovery: place.store, retiredMarfa: place, leftMarfa: .now) {}
             }
             marfa = nil
             await store.close()
@@ -505,7 +581,7 @@ actor LibraryStore: MemoStore, ImageStore {
     /// Writes the memos and images as a new generation, reads it back, and commits the manifest only when
     /// everything matches and `check` passes. Runs under the lock.
     private func writeGeneration(_ memos: [Memo], images: Set<String>, read: (String) throws -> Data, toMarkdown enabled: Bool,
-                                 parent: URL?, bookmark: Data?, recovery: String, retiredMarfa: MarfaPlace?,
+                                 parent: URL?, bookmark: Data?, recovery: String?, retiredMarfa: MarfaPlace?, leftMarfa: Date?,
                                  check: () throws -> Void) throws -> StorageStatus {
         let generation = UUID()
         let base: URL
@@ -545,7 +621,7 @@ actor LibraryStore: MemoStore, ImageStore {
         try FileManager.default.moveItem(at: staging, to: destination)
         let committed = Location(markdown: enabled, path: enabled ? destination.path : destination.appending(path: "store.json").path,
                                  bookmark: enabled && bookmark != nil ? try destination.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) : nil,
-                                 generation: generation, recovery: recovery, retiredMarfa: retiredMarfa)
+                                 generation: generation, recovery: recovery, retiredMarfa: retiredMarfa, leftMarfa: leftMarfa)
         try JSONEncoder().encode(committed).write(to: manifestURL, options: .atomic)
         observed.removeAll()
         settled = nil
