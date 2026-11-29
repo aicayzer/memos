@@ -38,7 +38,7 @@ TEST_RUNNER_MEMOS_UI_TESTS=1 xcodebuild -project Memos.xcodeproj -scheme 'Memos 
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test
 ```
 
-A test that needs another app in front, such as the global shortcut test, activates Finder with AppKit and sends the key to it without querying Finder first. Every XCTest event costs about 10 seconds while the Memos editor runs, because the web view never goes idle, so keep the number of typed and keyed steps in a test small. Posting a `CGEvent` would avoid the wait, but the test runner has no Accessibility grant to post one.
+A test that needs another app in front, such as the global shortcut test, activates Finder with AppKit and sends the key to it without querying Finder first. Every XCTest event costs about 10 seconds while the Memos editor runs, because the web view never goes idle, so keep the number of typed and keyed steps in a test small. A test that types waits first for the editor to be ready: the app sets the editor view's accessibility identifier to `editor.ready.<generation>` once the memo is loaded and the page holds keyboard focus, and to `editor.loading` while it is not. Posting a `CGEvent` would avoid the wait, but the test runner has no Accessibility grant to post one.
 
 ## Continuous integration
 

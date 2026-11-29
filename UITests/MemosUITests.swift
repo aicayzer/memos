@@ -10,7 +10,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let paragraph = String(repeating: "A wrapped memo keeps its caret and selection beside the text. ", count: 5)
         let brackets = "Unclosed [[ beside [[Valid note|Readable label]] and [a link](https://example.com)."
         NSPasteboard.general.clearContents()
@@ -50,7 +50,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         app.typeText("Garden one. Garden two. Garden three.")
         app.typeKey("f", modifierFlags: .command)
         let find = app.textFields["Find"]
@@ -86,7 +86,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
         app.typeText("First block\nMiddle block\nLast block")
@@ -143,7 +143,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
 
@@ -197,7 +197,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos(["-continueLists", "NO", "-pairBrackets", "YES", "-plainTextPaste", "YES", "-foldHeadings", "YES"])
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
         app.menuBars.menuBarItems["View"].click()
@@ -230,7 +230,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
         app.typeText("Milk and ")
@@ -247,7 +247,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
         app.typeText("Docs")
@@ -290,7 +290,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let first = "First reading memo"
         app.typeText(first)
         expectText(first, in: editor)
@@ -330,7 +330,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         let first = "Disposable first memo \(UUID().uuidString)"
         app.typeText(first)
         expectText(first, in: editor)
@@ -403,7 +403,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        let firstGeneration = waitForEditorInput(app)
         app.typeText("Spacing example")
         app.typeKey(.return, modifierFlags: [])
         app.typeKey(.return, modifierFlags: [])
@@ -420,6 +420,7 @@ final class MemosUITests: XCTestCase {
         expectClipboard { $0.contains("<br />") && $0.contains("Last paragraph") }
         let sourceBefore = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
         app.typeKey("n", modifierFlags: .command)
+        waitForEditorInput(app, after: firstGeneration)
         app.typeText("Other disposable memo")
         expectText("Other disposable memo", in: editor)
         app.typeKey("p", modifierFlags: .command)
@@ -444,7 +445,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), app.debugDescription)
+        waitForEditorInput(app)
         app.typeText("Disposable global shortcut memo")
         expectText("Disposable global shortcut memo", in: editor)
         let modifiers: XCUIElement.KeyModifierFlags = [.control, .option, .command]
@@ -466,7 +467,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        waitForEditorInput(app)
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
         let pasteboard = NSPasteboard.general
@@ -504,7 +505,7 @@ final class MemosUITests: XCTestCase {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        waitForEditorInput(app)
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -635,6 +636,22 @@ final class MemosUITests: XCTestCase {
         let tab = settings.toolbars.buttons[title]
         XCTAssertTrue(tab.waitForExistence(timeout: 5), settings.debugDescription)
         tab.click()
+    }
+
+    /// Waits until the editor has loaded its memo and holds keyboard focus, which the app reports through the editor
+    /// view's accessibility identifier, and returns that document's generation. Typing earlier loses keys on a slow
+    /// runner. Pass the previous generation to wait for the next memo instead of the one already on screen.
+    @discardableResult
+    private func waitForEditorInput(_ app: XCUIApplication, after previous: Int = 0) -> Int {
+        let prefix = "editor.ready."
+        let host = app.groups.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.'")).firstMatch
+        func generation() -> Int? {
+            let identifier = host.identifier
+            return identifier.hasPrefix(prefix) ? Int(identifier.dropFirst(prefix.count)) : nil
+        }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in (generation() ?? 0) > previous }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, "The editor never accepted input.\n\(app.debugDescription)")
+        return generation() ?? 0
     }
 
     private func expectText(_ text: String, in editor: XCUIElement) {

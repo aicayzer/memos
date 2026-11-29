@@ -49,13 +49,13 @@ struct EditorCountsAndSidebarTests {
         #expect(abs(split.subviews[0].frame.width - 220) <= 1)
         split.setPosition(300, ofDividerAt: 0)
         window.contentView?.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
+        try await wait { abs(model.sidePaneWidth - 300) <= 1 }
         #expect(abs(model.sidePaneWidth - 300) <= 1)
         #expect(defaults.double(forKey: "sidePaneWidth") > 290)
         model.toggleSidePane()
-        try await Task.sleep(for: .milliseconds(100))
+        try await wait { findSplit(in: contentView) == nil }
         model.toggleSidePane()
-        try await Task.sleep(for: .milliseconds(100))
+        try await wait { findSplit(in: contentView).map { abs($0.subviews[0].frame.width - 300) <= 1 } == true }
         split = try #require(findSplit(in: contentView))
         #expect(abs(split.subviews[0].frame.width - 300) <= 1)
         if ProcessInfo.processInfo.environment["MEMOS_CAPTURE_PREVIEW"] == "1" {
@@ -65,7 +65,7 @@ struct EditorCountsAndSidebarTests {
             try await capture(window, editor: editor, to: directory.appending(path: "memos-sidebar-wide.png"))
             split.setPosition(220, ofDividerAt: 0)
             window.contentView?.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
+            try await wait { abs(split.subviews[0].frame.width - 220) <= 1 }
             try await capture(window, editor: editor, to: directory.appending(path: "memos-sidebar-220.png"))
         }
     }
@@ -96,6 +96,11 @@ struct EditorCountsAndSidebarTests {
         }
         #expect(editor.documentID == "original")
         #expect(editor.counts == EditorCounts(characters: 14, words: 2))
+    }
+
+    /// Waits for a layout the framework finishes on its own schedule; the expectation after it is the assertion.
+    private func wait(until condition: () -> Bool) async throws {
+        for _ in 0..<250 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
     }
 
     private func findSplit(in view: NSView) -> NSSplitView? {

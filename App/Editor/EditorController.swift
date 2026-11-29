@@ -43,6 +43,10 @@ final class EditorController: NSObject, Editing {
     @ObservationIgnored private var searchQuery = ""
     @ObservationIgnored private var findInset = 0.0
     private(set) var isReady = false
+    /// True once the current document is loaded and the page holds keyboard focus, so typed keys reach the text.
+    @ObservationIgnored private var acceptsInput = false {
+        didSet { publishInputReadiness() }
+    }
     var allowsFocus = true
     var documentID = ""
 
@@ -108,6 +112,7 @@ final class EditorController: NSObject, Editing {
         webView.onFocusActivity = { [weak self] focused in
             guard let self else { return }
             self.diagnostics?.record(focused ? .focus : .blur, generation: self.generation)
+            if !focused { self.acceptsInput = false }
         }
         webView.onPaste = { [weak self] in self?.pasteCapturedClipboard(requiringFocus: true) ?? false }
         webView.onDropFiles = { [weak self] urls, point in self?.onDropFiles(urls, point) }
@@ -161,6 +166,7 @@ final class EditorController: NSObject, Editing {
         diagnostics?.record(.loaded, operation: keepingCaret ? .reload : .load, generation: generation)
         pendingMarkdown = markdown
         isReady = false
+        acceptsInput = false
         caret = CaretState()
         counts = nil
         searchState = EditorSearchState()
@@ -183,6 +189,7 @@ final class EditorController: NSObject, Editing {
                 self.failure = nil
                 self.isReady = true
                 self.setFindInset(self.findInset)
+                if keepingCaret, self.webView.ownsFirstResponder(in: self.webView.window) { self.acceptsInput = true }
                 if self.wantsFocus {
                     if self.webView.window?.firstResponder === self.pendingFocusInput { self.focus() }
                     else { self.wantsFocus = false; self.pendingFocusInput.discardEvents() }
@@ -207,6 +214,7 @@ final class EditorController: NSObject, Editing {
     func releaseFocus() {
         diagnostics?.record(.blur, operation: .blur, generation: generation)
         wantsFocus = false
+        acceptsInput = false
         pendingFocusInput.discardEvents()
         if pageReady { call("blur", String(generation)) }
         guard let window = webView.window, let responder = window.firstResponder as? NSView,
@@ -234,7 +242,14 @@ final class EditorController: NSObject, Editing {
                   window.firstResponder === self.pendingFocusInput || self.webView.ownsFirstResponder(in: window) else { return }
             window.makeFirstResponder(self.webView)
             for event in self.pendingFocusInput.takeEvents() { window.sendEvent(event) }
+            self.acceptsInput = true
         }
+    }
+
+    /// The identifier tells UI tests when typing is safe; it is invisible, and the generation lets a test tell a
+    /// new memo's readiness from the previous memo's.
+    private func publishInputReadiness() {
+        webView.setAccessibilityIdentifier(acceptsInput ? "editor.ready.\(generation)" : "editor.loading")
     }
 
     func find(_ text: String, direction: Int) {
@@ -912,6 +927,7 @@ extension EditorController: WKNavigationDelegate {
         diagnostics?.record(.processTerminated, generation: generation)
         pageReady = false
         isReady = false
+        acceptsInput = false
         failure = MemoEditorError.unavailable
     }
 
@@ -922,6 +938,7 @@ extension EditorController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         failure = error
         isReady = false
+        acceptsInput = false
         captureIncident(EditorIncident(code: "navigation", generation: generation))
         log.error("editor navigation failed")
     }
