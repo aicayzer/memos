@@ -29,11 +29,13 @@ xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destinat
 
 Use `-testPlan Full` to include the window suites, which open windows on the screen.
 
-`MarfaLiveTests` moves 20 memos and 2 images to a Marfa server and back, then deletes what it made. It runs only when the test runner passes a server address and key for a throwaway test instance, and skips otherwise:
+`MarfaLiveTests` moves 20 memos and 2 images to a Marfa server and back, then moves memos in again after changes on both sides, and deletes what it made. It runs only when the test runner passes a server address and key for a throwaway test instance, and skips otherwise:
 
 ```sh
 TEST_RUNNER_MARFA_API_URL=SERVER_URL TEST_RUNNER_MARFA_API_KEY=API_KEY xcodebuild ... -testPlan Unit test
 ```
+
+`MarfaLiveSignInTests` signs in through the device flow with exactly the scopes Memos asks for, then makes every kind of write Memos makes under that grant. It prints a code for the server's owner to approve in a browser, so it runs only when the runner also passes `TEST_RUNNER_MEMOS_LIVE_SIGN_IN=1`. The `Unit` plan stops a test after 120 seconds, so approve the code within about a minute and a half. Add `-only-testing:MemosTests/MarfaLiveSignInTests` to run it alone.
 
 ### UI tests
 
