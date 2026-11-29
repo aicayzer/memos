@@ -29,7 +29,7 @@ xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destinat
 
 Use `-testPlan Full` to include the window suites, which open windows on the screen.
 
-`MarfaLiveTests` has two tests. One moves 20 memos and 2 images to a Marfa server and back. The other moves memos in again after changes on the Mac and in Marfa. Each deletes what it made. The suite runs only when the test runner passes a server address and key for a throwaway test instance, and skips otherwise:
+`MarfaLiveTests` has three tests. The first moves 20 memos and 2 images to a Marfa server and back. The second moves memos in again after changes on the Mac and in Marfa. The third moves memos to the feed, back, then into the library, where every memo takes a new ID. Notes of the type already on the server show up as memos, so the tests check only their own memos and never change those notes. Each test deletes what it made. The suite runs only when the test runner passes a server address and key for a throwaway test instance, and skips otherwise:
 
 ```sh
 TEST_RUNNER_MARFA_API_URL=SERVER_URL TEST_RUNNER_MARFA_API_KEY=API_KEY xcodebuild ... -testPlan Unit test
