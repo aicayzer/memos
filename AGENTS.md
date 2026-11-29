@@ -11,7 +11,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 - Work on a feature branch and open a pull request. Never push to `main`. Merge only when CI is green, as a squash merge, and delete the branch.
 - A comment survives only if it carries a reason the code cannot show.
 - No absolute paths, machine names, account names or credentials in any file here.
-- No legacy: no compatibility shims, deprecation aliases or historical schema migrations. Explicit conversion between the two supported storage modes is a product feature. Removed means gone.
+- No legacy: no compatibility shims, deprecation aliases or historical schema migrations. Explicit conversion between the supported storage modes is a product feature. Removed means gone.
 - Releases are patch releases, features included. Propose a minor bump and agree it first, only for something that demands it: a change to the store format or to how the app is installed.
 - `project.yml` is the only place for the product name, display name and bundle identifier.
 - Keep the README short and user-facing. Development procedures belong in DEVELOPMENT.md or RELEASING.md.
@@ -42,7 +42,8 @@ This file governs every session in this repository. Commands, test plans and CI 
 
 ## Store
 
-- `MemoStore` is implemented by `LibraryStore`, which selects internal JSON or Markdown files through a committed storage manifest. Settings converts the whole library, verifies it, then switches the manifest atomically.
+- `MemoStore` is implemented by `LibraryStore`, which selects internal JSON, Markdown files or a Marfa working copy (`MarfaMemoStore`) through a committed storage manifest. Settings converts the whole library, verifies it, then switches the manifest atomically; the previous storage stays as the recovery copy.
+- In Marfa, a memo is one `core.note` item with its Markdown in `body`, the tag `memo` and the tag `favorite` for a favorite. Writes go to the working copy's queue and reach the server when it can be reached. Images are `core.file.image` items attached to the memo. Tests never read the keychain: `MARFA_API_URL` and `MARFA_API_KEY` stand in for a sign-in.
 - The app and App Intents share this store and its process-shared lock.
 - Keep the protocol small so another store can stand behind it. Do not add fields for sync, tags or folders.
 

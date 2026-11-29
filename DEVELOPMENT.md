@@ -29,6 +29,12 @@ xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destinat
 
 Use `-testPlan Full` to include the window suites, which open windows on the screen.
 
+`MarfaLiveTests` moves 20 memos and 2 images to a Marfa server and back, then deletes what it made. It runs only when the test runner passes a server address and key for a throwaway test instance, and skips otherwise:
+
+```sh
+TEST_RUNNER_MARFA_API_URL=SERVER_URL TEST_RUNNER_MARFA_API_KEY=API_KEY xcodebuild ... -testPlan Unit test
+```
+
 ### UI tests
 
 UI tests take over the screen, the keyboard and the clipboard. Run them only in an isolated session, never on a workstation in use. They fail at once unless `TEST_RUNNER_MEMOS_UI_TESTS=1` is set. They also check that the app under test is the Debug build (`com.withmarfa.memos.dev`) and that its store folder is new.
