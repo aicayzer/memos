@@ -16,6 +16,7 @@
 		14F6E4CA6E01E9C13CAFDBA6 /* MemoGroupsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 258751EA03827D8922DA1371 /* MemoGroupsTests.swift */; };
 		1A29C57F265D4932D0CF7F3C /* JSONMemoStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A47E87DD4CEEC682450000C /* JSONMemoStoreTests.swift */; };
 		1D1221E62B1CB6FF8B42957E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 90580D16D27897966CB47F58 /* Assets.xcassets */; };
+		2021C8B0DC434D8458824A26 /* Marfa in Frameworks */ = {isa = PBXBuildFile; productRef = 2B2B911EE19993C3810AA777 /* Marfa */; };
 		21B6E35585BBD41E970ABBCD /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0563CDCB30A3EF9BD37792 /* MainView.swift */; };
 		231BD6770184C54FDD54ED30 /* AppCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC15BDEEE2675CE6130F754 /* AppCommands.swift */; };
 		277197596C693573EF522E89 /* LinkMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDF8F7A5602CFFC7A2693D87 /* LinkMenu.swift */; };
@@ -86,6 +87,7 @@
 		F547A9107C69824FE775410A /* KeyboardShortcuts in Frameworks */ = {isa = PBXBuildFile; productRef = 7BF24402F1E28D60F1AF5A4C /* KeyboardShortcuts */; };
 		FA7AF8EA2C35A736A84B4072 /* LoginItemSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33BCCFC69D1048C89AC6DF9A /* LoginItemSettings.swift */; };
 		FCEA8AF13ED87D9953293E34 /* EditorCommandStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E539466B536FBFA433610F93 /* EditorCommandStateTests.swift */; };
+		FD3C7CCB853D54D2AFF44CD2 /* MarfaTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 39B75DE8C047D17E02874E80 /* MarfaTesting */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -193,11 +195,20 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		38DF037FE9E1F684D44AA09F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FD3C7CCB853D54D2AFF44CD2 /* MarfaTesting in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		95CC178E28D366F1CE06D08F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				F547A9107C69824FE775410A /* KeyboardShortcuts in Frameworks */,
+				2021C8B0DC434D8458824A26 /* Marfa in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -409,6 +420,7 @@
 			name = Memos;
 			packageProductDependencies = (
 				7BF24402F1E28D60F1AF5A4C /* KeyboardShortcuts */,
+				2B2B911EE19993C3810AA777 /* Marfa */,
 			);
 			productName = Memos;
 			productReference = 3D4E9CD2E15E0E85C52B7900 /* Memos.app */;
@@ -419,6 +431,7 @@
 			buildConfigurationList = 5B90BE05C1E326C7FC0BA1D2 /* Build configuration list for PBXNativeTarget "MemosTests" */;
 			buildPhases = (
 				3EA77A9BB3E9F2D055B1BC1F /* Sources */,
+				38DF037FE9E1F684D44AA09F /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -427,6 +440,7 @@
 			);
 			name = MemosTests;
 			packageProductDependencies = (
+				39B75DE8C047D17E02874E80 /* MarfaTesting */,
 			);
 			productName = MemosTests;
 			productReference = 091FB88337733422096147C5 /* MemosTests.xctest */;
@@ -484,6 +498,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				AC47FC2628F0D739B99494C6 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
+				222F0346441EF1B9E7848F0D /* XCRemoteSwiftPackageReference "marfa-swift" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 73C479E9C5B98D0640556F5A /* Products */;
@@ -744,6 +759,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXCLUDED_ARCHS = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -873,6 +889,7 @@
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXCLUDED_ARCHS = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -940,6 +957,14 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		222F0346441EF1B9E7848F0D /* XCRemoteSwiftPackageReference "marfa-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/withmarfa/marfa-swift";
+			requirement = {
+				kind = exactVersion;
+				version = 0.0.110;
+			};
+		};
 		AC47FC2628F0D739B99494C6 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sindresorhus/KeyboardShortcuts";
@@ -951,6 +976,16 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		2B2B911EE19993C3810AA777 /* Marfa */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 222F0346441EF1B9E7848F0D /* XCRemoteSwiftPackageReference "marfa-swift" */;
+			productName = Marfa;
+		};
+		39B75DE8C047D17E02874E80 /* MarfaTesting */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 222F0346441EF1B9E7848F0D /* XCRemoteSwiftPackageReference "marfa-swift" */;
+			productName = MarfaTesting;
+		};
 		7BF24402F1E28D60F1AF5A4C /* KeyboardShortcuts */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = AC47FC2628F0D739B99494C6 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */;
