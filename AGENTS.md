@@ -43,7 +43,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 ## Store
 
 - `MemoStore` is implemented by `LibraryStore`, which selects internal JSON, Markdown files or a Marfa working copy (`MarfaMemoStore`) through a committed storage manifest. Settings converts the whole library, verifies it, then switches the manifest atomically; the previous storage stays as the recovery copy.
-- In Marfa, a memo is one `core.note` item with its Markdown in `body`, the tag `memo` and the tag `favorite` for a favorite. Writes go to the working copy's queue and reach the server when it can be reached. Images are `core.file.image` items attached to the memo. Tests never read the keychain: `MARFA_API_URL` and `MARFA_API_KEY` stand in for a sign-in.
+- In Marfa, a memo is one item of the chosen type and tier (`core.note` in the library by default) with its Markdown in `body`, every chosen tag (`memo` by default) and the tag `favorite` for a favorite. Writes go to the working copy's queue and reach the server when it can be reached. Images are `core.file.image` items attached to the memo. Tests never read the keychain: `MARFA_API_URL` and `MARFA_API_KEY` stand in for a sign-in.
 - The app and App Intents share this store and its process-shared lock.
 - Keep the protocol small so another store can stand behind it. Do not add fields for sync, tags or folders.
 

@@ -196,7 +196,7 @@ struct StorageSettingsView: View {
         if unsent.writes.isEmpty {
             Button("Sign Out") { Task { await model.signOutOfMarfa(confirming: unsent) } }
         } else {
-            Button("Sign Out and Delete Changes", role: .destructive) { Task { await model.signOutOfMarfa(confirming: unsent) } }
+            Button("Sign Out Without Sending", role: .destructive) { Task { await model.signOutOfMarfa(confirming: unsent) } }
         }
         Button("Cancel", role: .cancel) {}
     }
@@ -276,7 +276,7 @@ struct StorageSettingsView: View {
         }
         let changes = count == 1 ? "1 change hasn't" : "\(count) changes haven't"
         let them = count == 1 ? "it" : "them"
-        return "\(changes) reached Marfa. Signing out deletes \(them) from this Mac, and Marfa won't get \(them)."
+        return "\(changes) reached Marfa. Your memos on this Mac keep \(them), but Marfa won't get \(them) once you sign out."
     }
 
     @ViewBuilder
