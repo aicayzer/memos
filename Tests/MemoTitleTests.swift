@@ -25,8 +25,19 @@ import Testing
 
     @Test func headingMarksAreStripped() {
         #expect(Memo.title(for: "## Plan ##\nbody") == "Plan")
-        #expect(Memo.title(for: "#Tight") == "Tight")
+        #expect(Memo.title(for: "# Canal walk") == "Canal walk")
+        #expect(Memo.title(for: "###### Six") == "Six")
+        #expect(Memo.title(for: "#\tTabbed") == "Tabbed")
         #expect(Memo.title(for: "# C#") == "C#")
+    }
+
+    @Test func marksWithoutASpaceStayInTheTitle() {
+        #expect(Memo.title(for: "#urgent call the bank") == "#urgent call the bank")
+        #expect(Memo.title(for: "#Tight") == "#Tight")
+        #expect(Memo.title(for: "##Tight ##") == "##Tight ##")
+        #expect(Memo.title(for: "####### seven") == "####### seven")
+        #expect(Memo.title(for: "#######") == "#######")
+        #expect(Memo.title(for: "> #urgent") == "#urgent")
     }
 
     @Test func blockMarkersAreStripped() {
