@@ -435,6 +435,50 @@ final class OutcomeBox: Sendable {
         #expect(await store.notSent(memo.id) == nil)
     }
 
+    /// Text saved while a drain is refusing its memo's create, with the move out freezing the copy before the drain
+    /// that would answer the edit, is in the library the move out writes, and Copy and Sign Out keeps it.
+    @Test(.timeLimit(.minutes(1)))
+    func textSavedWhileADrainRefusesItsMemoSurvivesCopyAndSignOut() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-refusing-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        let refusing = Flag()
+        let release = Flag()
+        fake.verdict = { write in
+            guard write.kind == .createItem else { return nil }
+            refusing.raise()
+            while !release.isRaised { Thread.sleep(forTimeInterval: 0.005) }
+            return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The memo is not allowed.", trashed: false))
+        }
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
+            try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
+        })
+        _ = try await store.convertToMarfa(server: Self.server)
+        let first = try await store.create(markdown: "First\n")
+        try await waitUntil { refusing.isRaised }
+        let typed = "Typed during the drain\n"
+        #expect(try await store.update(first.id, markdown: typed, expecting: "First\n").markdown == typed)
+
+        let marfa = try #require(try await store.marfaStore())
+        let moving = Task { try await store.convert(toMarkdown: false) }
+        // Saving the same text again is refused only once the move out has frozen the copy.
+        try await waitUntil {
+            do {
+                _ = try await marfa.update(first.id, markdown: typed, expecting: typed)
+                return false
+            } catch {
+                return true
+            }
+        }
+        release.raise()
+        #expect(try await moving.value.mode == .inside)
+        #expect(try await store.list(matching: nil).map(\.markdown) == [typed])
+
+        try await store.forgetRetiredMarfa(confirming: try #require(try await store.retiredMarfaUnsent()))
+        #expect(try await store.list(matching: nil).map(\.markdown) == [typed])
+    }
+
     /// Whether the earlier Marfa library still holds unsent changes can't be told when it can't be read, so the
     /// move in stops rather than give them up unseen.
     @Test func aRetiredLibraryThatCantBeReadStopsTheMoveIn() async throws {

@@ -22,6 +22,33 @@ import Testing
             #expect(TextRule.decide(here: here, there: there, base: base) == outcome, "\(here) over \(there ?? "nothing") from \(base ?? "nothing known")")
         }
     }
+
+    @Test func theQueueSaysWhichTextsThereDoesntHold() {
+        typealias Q = TextRule.Queued
+        func create(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer, creates: true) }
+        func edit(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer) }
+        let cases: [(queued: [Q], newest: String?, refused: String?)] = [
+            ([], nil, nil),
+            ([create("A", .unanswered)], "A", nil),
+            ([create("A", .taken), edit("B", .taken)], nil, nil),
+            // Typed while a drain refused the create: the memo's text is the edit, which no drain answered yet.
+            ([create("A", .refused), edit("B", .unanswered)], "B", nil),
+            ([create("A", .refused), edit("B", .refused)], "B", "B"),
+            ([edit("A", .taken), edit("B", .unanswered)], "B", nil),
+            // A text there took after a refused edit doesn't replace it: it may have been typed over there's text.
+            ([edit("A", .refused), edit("B", .taken)], nil, "A"),
+            ([edit("A", .refused), edit("B", .unanswered)], "B", "A"),
+            ([edit("A", .taken), edit("B", .refused), edit("C", .refused), edit("D", .taken)], nil, "C"),
+            // A create sends the memo's newest text, so it holds every text queued before it.
+            ([edit("A", .refused), create("B", .unanswered)], "B", nil),
+            ([create("A", .refused), edit("B", .refused), create("B", .taken)], nil, nil),
+        ]
+        for (queued, newest, refused) in cases {
+            let unsent = TextRule.unsent(queued)
+            #expect(unsent.newest?.text == newest, "\(queued)")
+            #expect(unsent.refused == refused, "\(queued)")
+        }
+    }
 }
 
 /// A small, seeded generator, so a failing sequence can be run again from its seed.
@@ -109,16 +136,30 @@ final class MarfaServerDouble: Sendable {
             count += 1
             return "typed \(count)."
         }
-        /// What the app does with a save: the text stays in place, or becomes a memo of its own.
+        /// What the app does with a save: the text stays in place, or becomes a memo of its own. What the store
+        /// queued decides what must survive, not what it returns: every text queued is required, and the baseline is
+        /// given up only when the queued write replaces it, as one for the memo itself or for the memo it moved to.
         func save(_ id: Memo.ID, _ text: String, expecting baseline: String?) async throws {
+            let before = fake.writes.count
+            let saved: Memo
             do {
-                let saved = try await store.update(id, markdown: text, expecting: baseline)
-                guard saved.markdown == text else { return }
-                if let baseline { required.remove(baseline) }
-                required.insert(text)
+                saved = try await store.update(id, markdown: text, expecting: baseline)
             } catch StorageError.conflict, MemoStoreError.missing {
                 _ = try await store.create(markdown: text)
                 required.insert(text)
+                return
+            }
+            let queued = fake.writes.dropFirst(before).filter {
+                ($0.kind == .createItem || $0.kind == .updateItem) && $0.body["properties"]?.object?["body"]?.string == text
+            }
+            // Typed texts are unique, so a save the rule allows always writes.
+            #expect(!queued.isEmpty, "seed \(seed): saving \(text) queued nothing")
+            #expect(saved.markdown == text, "seed \(seed): saving \(text) returned \(saved.markdown)")
+            guard !queued.isEmpty else { return }
+            required.insert(text)
+            let moved = await store.takeRecreated()[id]?.marfaID
+            if let baseline, queued.contains(where: { $0.itemId == id.marfaID || ($0.kind == .createItem && $0.itemId == moved) }) {
+                required.remove(baseline)
             }
         }
 
@@ -271,10 +312,11 @@ final class MarfaServerDouble: Sendable {
             count += 1
             return "\(prefix) \(count)."
         }
+        /// Typed texts are unique, so a save the rule allows always writes, and returns the text it wrote.
         func save(_ id: Memo.ID, _ text: String, expecting baseline: String?) async throws {
             do {
                 let saved = try await store.update(id, markdown: text, expecting: baseline)
-                guard saved.markdown == text else { return }
+                #expect(saved.markdown == text, "seed \(seed): saving \(text) returned \(saved.markdown)")
                 if let baseline { required.remove(baseline) }
                 required.insert(text)
             } catch StorageError.conflict, MemoStoreError.missing {

@@ -421,6 +421,42 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
+    /// An update returns the memo with the text it queued, so the app moves its baseline and the editor keeps what
+    /// was typed, even when the drain it starts refuses the edit, or the memo's create, before it returns.
+    @Test(.timeLimit(.minutes(1)))
+    func anUpdateReturnsTheTextItQueued() async throws {
+        for round in 0..<40 {
+            let seeded = MarfaFixture.item("Seeded\n")
+            let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+            defer { try? FileManager.default.removeItem(at: cache) }
+            let id = try #require(UUID(uuidString: seeded.id))
+            fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+            let edited = "Edited \(round)\n"
+            #expect(try await store.update(id, markdown: edited, expecting: "Seeded\n").markdown == edited, "round \(round)")
+            await store.drained()
+
+            // The create is refused the moment the edit is queued, so the refusal lands while the update returns.
+            let editQueued = Flag()
+            fake.verdict = { write in
+                guard write.kind == .createItem else { return nil }
+                while !editQueued.isRaised, !fake.writes.contains(where: { $0.kind == .updateItem && $0.itemId == write.itemId }) {
+                    Thread.sleep(forTimeInterval: 0.0001)
+                }
+                editQueued.raise()
+                return .refused(Self.refusals[1])
+            }
+            let created = try await store.create(markdown: "Created \(round)\n")
+            let typed = "Typed \(round)\n"
+            do {
+                #expect(try await store.update(created.id, markdown: typed, expecting: created.markdown).markdown == typed, "round \(round)")
+            } catch StorageError.conflict {
+                Issue.record("round \(round): the memo's own text counted as changed elsewhere")
+            }
+            await store.drained()
+            await store.close()
+        }
+    }
+
     @Test func aReconnectWhileFrozenSendsNothingUntilThawed() async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
         defer { try? FileManager.default.removeItem(at: cache) }
