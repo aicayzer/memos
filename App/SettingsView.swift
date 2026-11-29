@@ -169,9 +169,9 @@ struct SettingsView: View {
                 Text("Records editor activity on this Mac without memo contents, filenames, or file paths. Keeps the latest incident for the next launch. Copy a report to share it manually. Turning this off deletes recorded activity.")
             }
             Section {
-                Link("Source Code", destination: URL(string: "https://github.com/aicayzer/memos")!)
-                Link("Releases", destination: URL(string: "https://github.com/aicayzer/memos/releases")!)
-                Link("License", destination: URL(string: "https://github.com/aicayzer/memos/blob/main/LICENSE")!)
+                Link("Source Code", destination: URL(string: "https://github.com/withmarfa/memos")!)
+                Link("Releases", destination: URL(string: "https://github.com/withmarfa/memos/releases")!)
+                Link("License", destination: URL(string: "https://github.com/withmarfa/memos/blob/main/LICENSE")!)
             }
             .tint(.primary)
         }

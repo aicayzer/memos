@@ -83,8 +83,8 @@ jobs:
       - name: Verify generated project
         run: |
           xcodegen generate
-          git diff --exit-code -- Memos.xcodeproj App/Info.plist App/Memos.entitlements CLI/Info.plist
-          test -z "$(git ls-files --others --exclude-standard Memos.xcodeproj App/Info.plist App/Memos.entitlements CLI/Info.plist)"
+          git diff --exit-code -- Memos.xcodeproj App/Info.plist App/Memos.entitlements
+          test -z "$(git ls-files --others --exclude-standard Memos.xcodeproj App/Info.plist App/Memos.entitlements)"
       # The editor bundle builds here once; the later steps find it up to date.
       - name: Build for testing
         run: |
@@ -102,11 +102,6 @@ jobs:
           xcodebuild -quiet -project Memos.xcodeproj -scheme Memos -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath build-release \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
-      - name: Build separate CLI
-        run: |
-          xcodebuild -quiet -project Memos.xcodeproj -scheme MemosTool -configuration Release \
-            -destination 'generic/platform=macOS' -derivedDataPath build-cli CODE_SIGNING_ALLOWED=NO build
-          python3 scripts/verify-cli.py build-cli/Build/Products/Release/memos
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -3,8 +3,8 @@ import OSLog
 
 private let log = Logger(subsystem: Bundle.main.bundleIdentifier!, category: "store")
 
-/// One JSON file, read and written whole under a lock for every operation, so the app and the command line
-/// tool share it: a change by one is on disk for the other's next read, and neither writes over the other's.
+/// One JSON file, read and written whole under a lock for every operation, so every process that opens it
+/// shares it: a change by one is on disk for the other's next read, and neither writes over the other's.
 /// Nothing is cached; the file is small.
 actor JSONMemoStore: MemoStore {
     let fileURL: URL
@@ -16,7 +16,7 @@ actor JSONMemoStore: MemoStore {
         lockURL = fileURL.appendingPathExtension("lock")
     }
 
-    /// The file MEMOS_STORE names, if the environment sets one; the app and the tool both honor it.
+    /// The file MEMOS_STORE names, if the environment sets one.
     static var fromEnvironment: JSONMemoStore? {
         guard let path = ProcessInfo.processInfo.environment["MEMOS_STORE"], !path.isEmpty else { return nil }
         return JSONMemoStore(fileURL: URL(fileURLWithPath: path))

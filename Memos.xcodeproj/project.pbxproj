@@ -7,18 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		00A00D5185D7D10FC310859C /* MemoLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6083CC54ACB0CECCBCA2FFC /* MemoLookup.swift */; };
 		011C3633D3B8396960A6A8CB /* LibraryWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3A035C50905967B389C3E4 /* LibraryWatcher.swift */; };
 		06399D505F4F1BB354A72F62 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FF8D88BF8B49B1CAC75DAC9 /* AppModel.swift */; };
 		0826EEAB1E8229DA399AA1A4 /* EditorDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08CEC0BC4E855F9F318D69F9 /* EditorDiagnostics.swift */; };
 		0AD4EC9238A7B8B581F051EF /* TopRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2786CCFEEE5A203C75DE51 /* TopRow.swift */; };
-		0B4EBA44A9A8741E9CC115DE /* MemoLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6083CC54ACB0CECCBCA2FFC /* MemoLookup.swift */; };
 		0FF065CDD3B73C4F9D08FB51 /* LinkMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33A25C99A181946F1363E82F /* LinkMenuTests.swift */; };
 		1278A41881A967DF564DF844 /* PaletteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37CA2C61606EFE9D2CF07C73 /* PaletteView.swift */; };
 		14F6E4CA6E01E9C13CAFDBA6 /* MemoGroupsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 258751EA03827D8922DA1371 /* MemoGroupsTests.swift */; };
 		1A29C57F265D4932D0CF7F3C /* JSONMemoStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A47E87DD4CEEC682450000C /* JSONMemoStoreTests.swift */; };
 		1D1221E62B1CB6FF8B42957E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 90580D16D27897966CB47F58 /* Assets.xcassets */; };
-		1F34F0271FEE2681FC00CC14 /* JSONMemoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E560C423FC07DFDB29EC1878 /* JSONMemoStore.swift */; };
 		21B6E35585BBD41E970ABBCD /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0563CDCB30A3EF9BD37792 /* MainView.swift */; };
 		231BD6770184C54FDD54ED30 /* AppCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC15BDEEE2675CE6130F754 /* AppCommands.swift */; };
 		277197596C693573EF522E89 /* LinkMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDF8F7A5602CFFC7A2693D87 /* LinkMenu.swift */; };
@@ -37,7 +34,6 @@
 		49441C9C77772196DE98783E /* MemoPrintRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 250CDB323FEC38E0364735CD /* MemoPrintRenderer.swift */; };
 		4EBB05925A0BA5F5AE2ABC7F /* OpensWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3946CB52E8848F6024E48147 /* OpensWindows.swift */; };
 		4FAE7ABC6F90882DEA90E793 /* MemoPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4EED5D9186DDC795388F687 /* MemoPanel.swift */; };
-		4FEEB0234124AA4B37209694 /* MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E9A9A5B456F8BF4E3235589 /* MarkdownDocument.swift */; };
 		5384D403CEAB20B12E633A5A /* WindowChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3477E0C6176B03F3F0445FB /* WindowChrome.swift */; };
 		5387A74F95D3E2C4F2CA67F6 /* UITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71E21DFAA92318C0176954BA /* UITestSupport.swift */; };
 		58E80CB90D7D2F76C32E7BE6 /* MemoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84F15876092AE4444B4305FC /* MemoStore.swift */; };
@@ -45,11 +41,9 @@
 		5D46EEFD12F8CAC06445E0CD /* EditorWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E67A904E658070FDBAD394 /* EditorWebView.swift */; };
 		5FAD7EEB65EF90A092C2BAF5 /* ColorsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CA8E50B55DA8FA70DF9F182 /* ColorsTests.swift */; };
 		5FE3C679E5A5FDDF525B2AF0 /* LibraryRevisionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E51F804EFB72F85F69D781 /* LibraryRevisionTests.swift */; };
-		605E283C144C07AAACC391D5 /* ArgumentParser in Frameworks */ = {isa = PBXBuildFile; productRef = FA661170D8EB00DD09B4D400 /* ArgumentParser */; };
 		61FD3E47E20485F875A5EE51 /* ImageStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4868C3588A4BF8D32BD9961 /* ImageStoreTests.swift */; };
 		65B6FF767D80488C8BEC7C56 /* LoginLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF1087267435E098110F0398 /* LoginLaunchTests.swift */; };
 		66426A91768DF0A322A133C7 /* Memo.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0D97C69B289AF9E650047A8 /* Memo.swift */; };
-		697685A1B754A9B94A5D5047 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AC61AB0614ACAFCB6E9352C /* LibraryStore.swift */; };
 		6C2F561B9E219E580F173198 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5805E8281F2ABA86D417B47 /* SettingsView.swift */; };
 		6C87ECE7E920D9FD05A51B59 /* OverlayFocusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534A1ED8BFE4A629AAE5BB9D /* OverlayFocusTests.swift */; };
 		6E7226529A1EE104AF103140 /* EditorController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6175989A62D018758C8FED8 /* EditorController.swift */; };
@@ -67,12 +61,8 @@
 		8DFD09DC341C4A3E4E3BFD6E /* Fakes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4967B82863FF5C8D7D97748C /* Fakes.swift */; };
 		908B23CEB7AC146457BB96FE /* StorageSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08C157E367F3348B8D4A6E9A /* StorageSettings.swift */; };
 		954DE2EDE37756D8A1624FA6 /* ImageSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99DE3FDE8424BB483007AFF2 /* ImageSchemeHandler.swift */; };
-		97FDC2843CE196FAA55B70F7 /* MemoLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E2284D64483232E354776B /* MemoLookupTests.swift */; };
 		9D13E5B1B340E08B10204980 /* MemoClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3D382FA7A99CF70E224EE1F /* MemoClipboard.swift */; };
-		9FCEE35530D2A1F05440E759 /* Memos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 776CB9FF3A35F66C689EC57B /* Memos.swift */; };
-		A437E28A147F0397A73594E7 /* MemoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84F15876092AE4444B4305FC /* MemoStore.swift */; };
 		A826B1167A322FB8837D36BB /* MemoActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2990D3CABA01899FDCB3A7C6 /* MemoActions.swift */; };
-		A89B414325202F103E98C1B8 /* ImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C185894181BD202E13069EE3 /* ImageStore.swift */; };
 		AAA34DDF7A3DA00088ABD277 /* LibraryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01FE465AA3C193C095317832 /* LibraryStoreTests.swift */; };
 		AB5456E80E4656F9132F78B7 /* MemosApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA9B6EDD2C6EDBDDE2450573 /* MemosApp.swift */; };
 		AE762C526F51C012C319BA8E /* StoreChangeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7551119FC8448D84284945CB /* StoreChangeTests.swift */; };
@@ -90,7 +80,6 @@
 		D90FCB2AA012118C547929E9 /* MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E9A9A5B456F8BF4E3235589 /* MarkdownDocument.swift */; };
 		DCF77F61CB3A394133FD7A7F /* OverlaySearchField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92EA905B164821C4F7D97061 /* OverlaySearchField.swift */; };
 		E57BDB3A38D57B4E61168090 /* Hotkeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDAAB701DEDB68675A9CF639 /* Hotkeys.swift */; };
-		E70372CC89BF368E4C50DA6C /* Memo.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0D97C69B289AF9E650047A8 /* Memo.swift */; };
 		E90E1E62C388755F6757E683 /* Controls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8DF8E3D5DA593A9DCD23C17 /* Controls.swift */; };
 		EF86744F5F0DEAB76A64549F /* MemoEntity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4545934A2DD7120C49903FCB /* MemoEntity.swift */; };
 		F333CD3EC733415F3993D94A /* EditorMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30C960E636E363D2B6D5FF2 /* EditorMessages.swift */; };
@@ -118,7 +107,6 @@
 
 /* Begin PBXFileReference section */
 		01FE465AA3C193C095317832 /* LibraryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStoreTests.swift; sourceTree = "<group>"; };
-		02CBC67E5B84E4E2D1F40D4C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		0314600DC7FA80BE6D21BD4A /* EditorDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorDiagnosticsTests.swift; sourceTree = "<group>"; };
 		05750D9C590C4B72C13E50A6 /* AppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceTests.swift; sourceTree = "<group>"; };
 		06A4031ECE1ACEA9CC672288 /* FindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindBar.swift; sourceTree = "<group>"; };
@@ -148,7 +136,6 @@
 		3946CB52E8848F6024E48147 /* OpensWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpensWindows.swift; sourceTree = "<group>"; };
 		3D4E9CD2E15E0E85C52B7900 /* Memos.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Memos.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3D6FB87BC30CCF9820F13B9E /* EditorCountsAndSidebarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorCountsAndSidebarTests.swift; sourceTree = "<group>"; };
-		4316BBA76AAFFA21B400BF0E /* MemosTool */ = {isa = PBXFileReference; includeInIndex = 0; path = MemosTool; sourceTree = BUILT_PRODUCTS_DIR; };
 		44656B1C04E0FE952B982163 /* PasteRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteRoutingTests.swift; sourceTree = "<group>"; };
 		4545934A2DD7120C49903FCB /* MemoEntity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoEntity.swift; sourceTree = "<group>"; };
 		4967B82863FF5C8D7D97748C /* Fakes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fakes.swift; sourceTree = "<group>"; };
@@ -162,7 +149,6 @@
 		71E21DFAA92318C0176954BA /* UITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestSupport.swift; sourceTree = "<group>"; };
 		7323BF1DD493AD1A13B1C56A /* MemosUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MemosUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7551119FC8448D84284945CB /* StoreChangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreChangeTests.swift; sourceTree = "<group>"; };
-		776CB9FF3A35F66C689EC57B /* Memos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Memos.swift; sourceTree = "<group>"; };
 		7B0563CDCB30A3EF9BD37792 /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
 		7C3A035C50905967B389C3E4 /* LibraryWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryWatcher.swift; sourceTree = "<group>"; };
 		80104140CA2F4D6865F8DA64 /* SidebarInitialWidth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarInitialWidth.swift; sourceTree = "<group>"; };
@@ -181,9 +167,7 @@
 		B30C960E636E363D2B6D5FF2 /* EditorMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorMessages.swift; sourceTree = "<group>"; };
 		B4868C3588A4BF8D32BD9961 /* ImageStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageStoreTests.swift; sourceTree = "<group>"; };
 		B4EED5D9186DDC795388F687 /* MemoPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoPanel.swift; sourceTree = "<group>"; };
-		B6083CC54ACB0CECCBCA2FFC /* MemoLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoLookup.swift; sourceTree = "<group>"; };
 		B6C33BE6E7B693C053C9A19E /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
-		B8E2284D64483232E354776B /* MemoLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoLookupTests.swift; sourceTree = "<group>"; };
 		BDAAB701DEDB68675A9CF639 /* Hotkeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hotkeys.swift; sourceTree = "<group>"; };
 		BF1087267435E098110F0398 /* LoginLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginLaunchTests.swift; sourceTree = "<group>"; };
 		C0761A124D9C346EF900EFCE /* Memos.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Memos.entitlements; sourceTree = "<group>"; };
@@ -209,14 +193,6 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		1BEFBA34C118E06B86B3A19C /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				605E283C144C07AAACC391D5 /* ArgumentParser in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		95CC178E28D366F1CE06D08F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -330,7 +306,6 @@
 				33A25C99A181946F1363E82F /* LinkMenuTests.swift */,
 				BF1087267435E098110F0398 /* LoginLaunchTests.swift */,
 				258751EA03827D8922DA1371 /* MemoGroupsTests.swift */,
-				B8E2284D64483232E354776B /* MemoLookupTests.swift */,
 				DCAE84AA6823EE4F3E8F2B1C /* MemoTitleTests.swift */,
 				D565B361CE8DEEC210211DE4 /* ModelTests.swift */,
 				3946CB52E8848F6024E48147 /* OpensWindows.swift */,
@@ -348,7 +323,6 @@
 			children = (
 				3D4E9CD2E15E0E85C52B7900 /* Memos.app */,
 				091FB88337733422096147C5 /* MemosTests.xctest */,
-				4316BBA76AAFFA21B400BF0E /* MemosTool */,
 				7323BF1DD493AD1A13B1C56A /* MemosUITests.xctest */,
 			);
 			name = Products;
@@ -362,7 +336,6 @@
 				0AC61AB0614ACAFCB6E9352C /* LibraryStore.swift */,
 				2E9A9A5B456F8BF4E3235589 /* MarkdownDocument.swift */,
 				D0D97C69B289AF9E650047A8 /* Memo.swift */,
-				B6083CC54ACB0CECCBCA2FFC /* MemoLookup.swift */,
 				84F15876092AE4444B4305FC /* MemoStore.swift */,
 			);
 			path = Core;
@@ -372,7 +345,6 @@
 			isa = PBXGroup;
 			children = (
 				211A6231E476366B0012607C /* App */,
-				D5BDEB9397B429155587D78A /* CLI */,
 				385DC946A925B39076EFB58F /* Config */,
 				943E4984A08E79F41A9DEF46 /* Core */,
 				6CD96575F22CA1917CC840A8 /* Tests */,
@@ -406,15 +378,6 @@
 				250CDB323FEC38E0364735CD /* MemoPrintRenderer.swift */,
 			);
 			path = Editor;
-			sourceTree = "<group>";
-		};
-		D5BDEB9397B429155587D78A /* CLI */ = {
-			isa = PBXGroup;
-			children = (
-				02CBC67E5B84E4E2D1F40D4C /* Info.plist */,
-				776CB9FF3A35F66C689EC57B /* Memos.swift */,
-			);
-			path = CLI;
 			sourceTree = "<group>";
 		};
 		F16D89F18932C4A02B367DDF /* Resources */ = {
@@ -469,25 +432,6 @@
 			productReference = 091FB88337733422096147C5 /* MemosTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
-		6A6F6149CBADA100D0B07872 /* MemosTool */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 9FFB6FCF50515219EC3033B9 /* Build configuration list for PBXNativeTarget "MemosTool" */;
-			buildPhases = (
-				CFB98C499AB04C7722D69B79 /* Sources */,
-				1BEFBA34C118E06B86B3A19C /* Frameworks */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			name = MemosTool;
-			packageProductDependencies = (
-				FA661170D8EB00DD09B4D400 /* ArgumentParser */,
-			);
-			productName = MemosTool;
-			productReference = 4316BBA76AAFFA21B400BF0E /* MemosTool */;
-			productType = "com.apple.product-type.tool";
-		};
 		C5CBBCBCA57EB13862D06174 /* MemosUITests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = FD3F8B8906F6CF343AF32C5C /* Build configuration list for PBXNativeTarget "MemosUITests" */;
@@ -522,10 +466,6 @@
 						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
-					6A6F6149CBADA100D0B07872 = {
-						DevelopmentTeam = "";
-						ProvisioningStyle = Automatic;
-					};
 					C5CBBCBCA57EB13862D06174 = {
 						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
@@ -543,7 +483,6 @@
 			mainGroup = A718CC4B91C608D4C9984DE0;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				DFB86134279ABB32BACA08FE /* XCRemoteSwiftPackageReference "swift-argument-parser" */,
 				AC47FC2628F0D739B99494C6 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -552,7 +491,6 @@
 			projectRoot = "";
 			targets = (
 				2F5B9A262B399575815E83C6 /* Memos */,
-				6A6F6149CBADA100D0B07872 /* MemosTool */,
 				45C458259F076A8E9B71A0DB /* MemosTests */,
 				C5CBBCBCA57EB13862D06174 /* MemosUITests */,
 			);
@@ -615,7 +553,6 @@
 				0FF065CDD3B73C4F9D08FB51 /* LinkMenuTests.swift in Sources */,
 				65B6FF767D80488C8BEC7C56 /* LoginLaunchTests.swift in Sources */,
 				14F6E4CA6E01E9C13CAFDBA6 /* MemoGroupsTests.swift in Sources */,
-				97FDC2843CE196FAA55B70F7 /* MemoLookupTests.swift in Sources */,
 				2E010403C0502A3E350C638F /* MemoTitleTests.swift in Sources */,
 				8C5249E9578BDBC0B8365639 /* ModelTests.swift in Sources */,
 				4EBB05925A0BA5F5AE2ABC7F /* OpensWindows.swift in Sources */,
@@ -633,21 +570,6 @@
 			files = (
 				733EE1D4BF1B4DDD6D8A2FCB /* MemosUITests.swift in Sources */,
 				5387A74F95D3E2C4F2CA67F6 /* UITestSupport.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		CFB98C499AB04C7722D69B79 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A89B414325202F103E98C1B8 /* ImageStore.swift in Sources */,
-				1F34F0271FEE2681FC00CC14 /* JSONMemoStore.swift in Sources */,
-				697685A1B754A9B94A5D5047 /* LibraryStore.swift in Sources */,
-				4FEEB0234124AA4B37209694 /* MarkdownDocument.swift in Sources */,
-				E70372CC89BF368E4C50DA6C /* Memo.swift in Sources */,
-				00A00D5185D7D10FC310859C /* MemoLookup.swift in Sources */,
-				A437E28A147F0397A73594E7 /* MemoStore.swift in Sources */,
-				9FCEE35530D2A1F05440E759 /* Memos.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -686,7 +608,6 @@
 				9D13E5B1B340E08B10204980 /* MemoClipboard.swift in Sources */,
 				EF86744F5F0DEAB76A64549F /* MemoEntity.swift in Sources */,
 				7481DBCD79FD3E17158C91FE /* MemoGroups.swift in Sources */,
-				0B4EBA44A9A8741E9CC115DE /* MemoLookup.swift in Sources */,
 				4FAE7ABC6F90882DEA90E793 /* MemoPanel.swift in Sources */,
 				49441C9C77772196DE98783E /* MemoPrintRenderer.swift in Sources */,
 				BF7928875C9DE48397627FD1 /* MemoSidebarRow.swift in Sources */,
@@ -781,24 +702,6 @@
 			};
 			name = Release;
 		};
-		36DFB0182E7CFAA3C5B81B1C /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				COMBINE_HIDPI_IMAGES = YES;
-				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				INFOPLIST_FILE = CLI/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = "$(MEMOS_APP_IDENTIFIER).cli";
-				PRODUCT_MODULE_NAME = MemosTool;
-				PRODUCT_NAME = memos;
-				SDKROOT = macosx;
-				SKIP_INSTALL = YES;
-			};
-			name = Debug;
-		};
 		4CC167F2C2ED34790A4C2267 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 2B233EF72EBF3707ED6D028C /* Signing.xcconfig */;
@@ -857,7 +760,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MARKETING_VERSION = 0.4.20;
-				MEMOS_APP_IDENTIFIER = me.cyzr.memos.dev;
+				MEMOS_APP_IDENTIFIER = com.withmarfa.memos.dev;
 				MEMOS_DISPLAY_NAME = "Memos Dev";
 				MEMOS_URL_SCHEME = "memos-dev";
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
@@ -909,24 +812,6 @@
 				SDKROOT = macosx;
 			};
 			name = Debug;
-		};
-		85561F23FB42EAC71F19B1AC /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				COMBINE_HIDPI_IMAGES = YES;
-				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				INFOPLIST_FILE = CLI/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = "$(MEMOS_APP_IDENTIFIER).cli";
-				PRODUCT_MODULE_NAME = MemosTool;
-				PRODUCT_NAME = memos;
-				SDKROOT = macosx;
-				SKIP_INSTALL = YES;
-			};
-			name = Release;
 		};
 		A3679AD051AB5B58E69AE14F /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -998,7 +883,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MARKETING_VERSION = 0.4.20;
-				MEMOS_APP_IDENTIFIER = me.cyzr.memos;
+				MEMOS_APP_IDENTIFIER = com.withmarfa.memos;
 				MEMOS_DISPLAY_NAME = Memos;
 				MEMOS_URL_SCHEME = memos;
 				MTL_ENABLE_DEBUG_INFO = NO;
@@ -1034,15 +919,6 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
-		9FFB6FCF50515219EC3033B9 /* Build configuration list for PBXNativeTarget "MemosTool" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				36DFB0182E7CFAA3C5B81B1C /* Debug */,
-				85561F23FB42EAC71F19B1AC /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Debug;
-		};
 		BC82BAB253C4E3DFB642E1DB /* Build configuration list for PBXProject "Memos" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -1072,14 +948,6 @@
 				version = 3.1.0;
 			};
 		};
-		DFB86134279ABB32BACA08FE /* XCRemoteSwiftPackageReference "swift-argument-parser" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/apple/swift-argument-parser";
-			requirement = {
-				kind = exactVersion;
-				version = 1.8.2;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1087,11 +955,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AC47FC2628F0D739B99494C6 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */;
 			productName = KeyboardShortcuts;
-		};
-		FA661170D8EB00DD09B4D400 /* ArgumentParser */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = DFB86134279ABB32BACA08FE /* XCRemoteSwiftPackageReference "swift-argument-parser" */;
-			productName = ArgumentParser;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

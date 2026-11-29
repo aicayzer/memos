@@ -1,6 +1,6 @@
 # Memos
 
-Little Memos is a native macOS memo app with a bundled InkKit editor, an optional command line tool and App Intents.
+Little Memos is a native macOS memo app with a bundled InkKit editor and App Intents.
 
 This file governs every session in this repository. Commands, test plans and CI are in [DEVELOPMENT.md](DEVELOPMENT.md); distribution is in [RELEASING.md](RELEASING.md). Do not repeat them here.
 
@@ -19,7 +19,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 ## Layout
 
 - `project.yml` is the XcodeGen source. `Memos.xcodeproj` and the shared schemes are generated and committed for Xcode Cloud; regenerate and commit them together, because CI rejects differences.
-- `Core/` holds the memo model and the store, compiled into the app and the command line tool. `App/` holds the rest of the app, with the icon under `App/Resources/`. `CLI/` is the tool.
+- `Core/` holds the memo model and the store. `App/` holds the rest of the app, with the icon under `App/Resources/`.
 - `Tests/` is the Swift Testing target and `UITests/` the XCTest UI target. `TestPlans/` holds the test plans, which `project.yml` wires into the schemes.
 - `scripts/` holds the build, CI-scope and release scripts. `ci_scripts/` holds the Xcode Cloud hook. `Config/Signing.xcconfig` is committed; `Config/Local.xcconfig` is ignored local signing.
 - `editor/` is the Vite host bootstrap for `@aicayzer/inkkit`, built into one offline HTML file during the app build. [editor/BRIDGE.md](editor/BRIDGE.md) defines the message protocol.
@@ -43,14 +43,14 @@ This file governs every session in this repository. Commands, test plans and CI 
 ## Store
 
 - `MemoStore` is implemented by `LibraryStore`, which selects internal JSON or Markdown files through a committed storage manifest. Settings converts the whole library, verifies it, then switches the manifest atomically.
-- The app, the CLI and App Intents share this store and its lock.
+- The app and App Intents share this store and its process-shared lock.
 - Keep the protocol small so another store can stand behind it. Do not add fields for sync, tags or folders.
 
 ## Distribution
 
 - The app ships through TestFlight and the App Store with the Xcode Cloud Release workflow, triggered by `vX.Y.Z` tags on `main`. Use a manual archive only as a fallback, and keep Cloud's next build number above every uploaded build.
-- The CLI is a separate signed, notarized download. Never embed it in the app.
-- Do not restore a direct-app updater, TextPad code, document registration or transitional integration. Preserve existing library paths and bundle identities.
+- There is no command line tool. Do not add one.
+- Do not restore a direct-app updater, TextPad code, document registration or transitional integration. Preserve existing library paths.
 - A release is complete only after processing, internal tester availability and an installed smoke check.
 
 ## Shared editor integration

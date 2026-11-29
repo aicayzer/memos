@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes the GitHub Release for an app tag. Xcode Cloud ships the build from
-# the same tag; this workflow only records it. CLI tags (`cli-v*`) do not match.
+# the same tag; this workflow only records it.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']

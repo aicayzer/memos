@@ -125,7 +125,7 @@ actor FolderImageStore: ImageStore {
     }
 }
 
-/// Removes the images no memo refers to. The app and the command line tool both delete memos, so both
+/// Removes the images no memo refers to. The app and the intents both delete memos, so both
 /// sweep; `alsoKeeping` covers an edit that has not reached the store yet.
 enum ImageSweep {
     static func run(store: any MemoStore, images: any ImageStore, alsoKeeping unsaved: [String] = []) async {
