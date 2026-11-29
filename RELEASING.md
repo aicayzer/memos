@@ -1,14 +1,14 @@
 # Releasing
 
-The app ships through TestFlight and the App Store. The optional CLI ships separately as a Developer ID-signed, notarized archive on GitHub. Neither channel bundles the other executable.
+The app ships through TestFlight and the App Store, under the bundle identifier `com.withmarfa.memos`.
 
 ## App preparation
 
-Use Xcode 27 and macOS 27. `project.yml` is authoritative; check in the generated project, shared schemes, plist files, entitlements, and package lockfile. Regenerate with `xcodegen generate`; CI rejects differences. The `Memos` scheme archives only the app. `MemosTool` builds the standalone CLI.
+Use Xcode 27 and macOS 27. `project.yml` is authoritative; check in the generated project, shared schemes, plist files, entitlements, and package lockfile. Regenerate with `xcodegen generate`; CI rejects differences. The `Memos` scheme archives the app.
 
 Development builds have their own bundle identifier, icon, preferences, library, and shortcuts. For signing, see [Signing](#signing).
 
-Before shipping, run native and editor tests, then exercise memo editing, search/focus, storage conversion, shortcuts, Settings, and CLI access on an isolated test machine. Keep GUI suites serial and use disposable libraries. App Store delivery must also verify CLI access to the installed app's library; source-level shared store tests do not establish filesystem permission behavior.
+Before shipping, run native and editor tests, then exercise memo editing, search/focus, storage conversion, shortcuts, Settings, and App Intents on an isolated test machine. Keep GUI suites serial and use disposable libraries.
 
 ## Xcode Cloud
 
@@ -58,19 +58,3 @@ scripts/upload-testflight.py build/TestFlight-BUILD_NUMBER/Export/Memos.pkg --wa
 ```
 
 The archive script refuses an existing output directory and checks that every file in the app is readable by all users before export. The upload script writes the key to a private temporary file, removes it, and keeps logs private. If an upload's result is unclear, check App Store Connect before you retry. After a manual upload, raise Xcode Cloud's next build number above the uploaded one before the next Cloud release.
-
-## Standalone CLI release
-
-Release the CLI only after the corresponding installed app's create/read/update/delete behavior and CLI library access are verified. Public hosted CI builds the CLI unsigned and runs create/read/append/delete against a disposable library. No personal runner or signing secrets are exposed to public PRs.
-
-On the isolated release machine, inject the existing mapped credential-manager environment. The CLI script needs `APPLE_DEVELOPMENT_TEAM`, an unlocked **Developer ID Application** certificate, `ASC_KEY_ID`, `ASC_ISSUER_ID`, and either PEM `ASC_PRIVATE_KEY` or an existing source-rendered `ASC_KEY_PATH`. `MEMOS_SIGNING_KEYCHAIN` selects a dedicated keychain, as in [Signing](#signing). No hosted signing credentials are needed.
-
-```sh
-scripts/release-cli.py
-```
-
-This builds the Release CLI for Apple silicon, signs it with hardened runtime and a secure timestamp, verifies the signature, creates the ZIP and checksum, and waits for Apple's notarization to return **Accepted**. A standalone executable cannot carry a stapled ticket; Gatekeeper retrieves its notarization record online. The private release directory contains the notarization result and logs. Nothing is published by default.
-
-For publication, start from clean main matching origin/main, choose a new version in `project.yml`, and run the same script with `--publish --notes FILE` instead. It creates the separate `cli-v<version>` tag and GitHub release only after notarization succeeds. App tags use `v<version>`; CLI tags do not trigger the app's Cloud workflow. Output is never overwritten. If a release fails after a tag or upload, inspect that state and finish the existing release deliberately rather than replacing artifacts.
-
-Download the published archive, compare `SHA256SUMS`, install its executable on the isolated test machine, and repeat the disposable library checks. Keep the app and CLI release evidence with the project records.

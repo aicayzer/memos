@@ -126,19 +126,19 @@ import Testing
 }
 
 @Suite struct JSONMemoStoreSharingTests {
-    /// Two stores on one file stand in for the app and the command line tool.
+    /// Two stores on one file stand in for two processes.
     @Test func aChangeByOneIsSeenByTheOther() async throws {
         let folder = try temporaryFolder()
         defer { discard(folder) }
         let url = folder.appending(path: "memos.json")
         let app = JSONMemoStore(fileURL: url)
-        let tool = JSONMemoStore(fileURL: url)
+        let other = JSONMemoStore(fileURL: url)
         let first = try await app.create(markdown: "From the app\n")
         try await Task.sleep(for: .milliseconds(2))
-        let second = try await tool.create(markdown: "From the tool\n")
+        let second = try await other.create(markdown: "From the other\n")
         #expect(try await app.list(matching: nil).map(\.id) == [second.id, first.id])
-        _ = try await tool.update(first.id, markdown: "Changed by the tool\n")
-        #expect(try await app.get(first.id)?.markdown == "Changed by the tool\n")
+        _ = try await other.update(first.id, markdown: "Changed by the other\n")
+        #expect(try await app.get(first.id)?.markdown == "Changed by the other\n")
     }
 
     @Test func writesFromManyTasksAllLand() async throws {

@@ -9,7 +9,7 @@ import Testing
         return (LibraryStore(fileURL: root.appending(path: "store.json")), root)
     }
 
-    @Test func unsandboxedCLIUsesPathWithoutResolvingAppBookmark() async throws {
+    @Test func unscopedStoreUsesPathWithoutResolvingAppBookmark() async throws {
         let (store, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let memo = try await store.create(markdown: "Shared\n")
@@ -18,10 +18,10 @@ import Testing
         var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
         object["bookmark"] = Data("app-specific bookmark".utf8).base64EncodedString()
         try JSONSerialization.data(withJSONObject: object).write(to: manifest)
-        let cli = LibraryStore(fileURL: root.appending(path: "store.json"), useSecurityScope: false)
-        #expect(try await cli.get(memo.id)?.markdown == memo.markdown)
-        _ = try await cli.update(memo.id, markdown: "From CLI\n", expecting: memo.markdown)
-        #expect(try await cli.get(memo.id)?.markdown == "From CLI\n")
+        let unscoped = LibraryStore(fileURL: root.appending(path: "store.json"), useSecurityScope: false)
+        #expect(try await unscoped.get(memo.id)?.markdown == memo.markdown)
+        _ = try await unscoped.update(memo.id, markdown: "Unscoped edit\n", expecting: memo.markdown)
+        #expect(try await unscoped.get(memo.id)?.markdown == "Unscoped edit\n")
     }
 
     @Test func timestampsDoNotDriftAcrossRepeatedEncoding() throws {
@@ -74,19 +74,19 @@ import Testing
     @Test func independentClientsFollowConversionAndRejectStaleEdits() async throws {
         let (app, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let tool = LibraryStore(fileURL: root.appending(path: "store.json"))
+        let other = LibraryStore(fileURL: root.appending(path: "store.json"))
         let first = try await app.create(markdown: "Original\n")
-        _ = try await tool.get(first.id)
+        _ = try await other.get(first.id)
         _ = try await app.convert(toMarkdown: true, parent: root)
         _ = try await app.update(first.id, markdown: "App edit\n", expecting: first.markdown)
-        await #expect(throws: StorageError.self) { try await tool.update(first.id, markdown: "Stale edit\n") }
+        await #expect(throws: StorageError.self) { try await other.update(first.id, markdown: "Stale edit\n") }
         #expect(try await app.get(first.id)?.markdown == "App edit\n")
         let recovery = try FileManager.default.contentsOfDirectory(at: root.appending(path: "recovery"), includingPropertiesForKeys: nil)
         #expect(try recovery.contains { try String(contentsOf: $0, encoding: .utf8) == "Stale edit\n" })
-        let second = try await tool.create(markdown: "Tool edit\n")
+        let second = try await other.create(markdown: "Other edit\n")
         #expect(try await app.get(second.id) != nil)
         _ = try await app.convert(toMarkdown: false)
-        _ = try await tool.update(second.id, markdown: "After conversion\n", expecting: second.markdown)
+        _ = try await other.update(second.id, markdown: "After conversion\n", expecting: second.markdown)
         #expect(try await app.get(second.id)?.markdown == "After conversion\n")
     }
 

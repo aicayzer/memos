@@ -5,7 +5,7 @@ import XCTest
 /// isolated. Pass it as `TEST_RUNNER_MEMOS_UI_TESTS=1`, as CI does.
 enum IsolatedSession {
     static let variable = "MEMOS_UI_TESTS"
-    static let developmentIdentifier = "me.cyzr.memos.dev"
+    static let developmentIdentifier = "com.withmarfa.memos.dev"
 
     static func require() throws {
         guard ProcessInfo.processInfo.environment[variable] == "1" else {

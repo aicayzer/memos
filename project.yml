@@ -1,6 +1,6 @@
 name: Memos
 options:
-  bundleIdPrefix: me.cyzr
+  bundleIdPrefix: com.withmarfa
   deploymentTarget:
     macOS: "27.0"
   createIntermediateGroups: true
@@ -17,9 +17,6 @@ packages:
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: "3.1.0"
-  ArgumentParser:
-    url: https://github.com/apple/swift-argument-parser
-    exactVersion: "1.8.2"
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -33,13 +30,12 @@ settings:
     MARKETING_VERSION: "0.4.20"
     CURRENT_PROJECT_VERSION: 4
     VERSIONING_SYSTEM: apple-generic
-    # The app's identifier, which the command line tool reads to find the app's container.
-    MEMOS_APP_IDENTIFIER: me.cyzr.memos
+    MEMOS_APP_IDENTIFIER: com.withmarfa.memos
     MEMOS_DISPLAY_NAME: Memos
     MEMOS_URL_SCHEME: memos
   configs:
     Debug:
-      MEMOS_APP_IDENTIFIER: me.cyzr.memos.dev
+      MEMOS_APP_IDENTIFIER: com.withmarfa.memos.dev
       MEMOS_DISPLAY_NAME: Memos Dev
       MEMOS_URL_SCHEME: memos-dev
 targets:
@@ -47,7 +43,6 @@ targets:
     type: application
     platform: macOS
     sources:
-      # The model and the store are shared with the command line tool, so they live outside App.
       - path: Core
       - path: App
         excludes:
@@ -71,7 +66,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHighResolutionCapable: true
-        # memos://memo/<id> shows a memo; the tool's open command sends it.
+        # memos://memo/<id> shows a memo.
         CFBundleURLTypes:
           - CFBundleURLName: $(MEMOS_APP_IDENTIFIER)
             CFBundleURLSchemes: [$(MEMOS_URL_SCHEME)]
@@ -118,32 +113,6 @@ targets:
           cp dist/index.html "$DEST/index.html"
           cp dist/editor-version.json "$DEST/editor-version.json"
           cp -R dist/licenses "$DEST/"
-  # Named apart from the app: the build's folders are case-insensitive.
-  MemosTool:
-    type: tool
-    platform: macOS
-    sources:
-      - path: Core
-      - path: CLI
-    dependencies:
-      - package: ArgumentParser
-    info:
-      path: CLI/Info.plist
-      properties:
-        MemosAppIdentifier: $(MEMOS_APP_IDENTIFIER)
-        MemosURLScheme: $(MEMOS_URL_SCHEME)
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-    settings:
-      base:
-        PRODUCT_NAME: memos
-        # The module name would otherwise follow the product's and clash with the app's on a case-insensitive disk.
-        PRODUCT_MODULE_NAME: MemosTool
-        PRODUCT_BUNDLE_IDENTIFIER: $(MEMOS_APP_IDENTIFIER).cli
-        # A tool has no bundle; the plist rides in the binary, and is its main bundle's wherever it runs from.
-        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
-        # The command-line tool is distributed separately from the App Store app.
-        SKIP_INSTALL: YES
   MemosTests:
     type: bundle.unit-test
     platform: macOS
@@ -196,13 +165,5 @@ schemes:
         - path: TestPlans/Unit.xctestplan
           defaultPlan: true
         - path: TestPlans/Full.xctestplan
-    archive:
-      config: Release
-  MemosTool:
-    build:
-      targets:
-        MemosTool: all
-    run:
-      config: Debug
     archive:
       config: Release

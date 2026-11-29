@@ -48,7 +48,7 @@ struct MemoQuery: EntityStringQuery {
     }
 }
 
-/// The store the intents work through: the same file under the same lock the app and the tool use, so an
+/// The store the intents work through: the same file under the same lock the app uses, so an
 /// intent works whether or not the window is open, and the app picks the change up.
 enum MemoIntents {
     static func store() throws -> LibraryStore {

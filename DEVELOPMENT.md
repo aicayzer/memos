@@ -31,7 +31,7 @@ Use `-testPlan Full` to include the window suites, which open windows on the scr
 
 ### UI tests
 
-UI tests take over the screen, the keyboard and the clipboard. Run them only in an isolated session, never on a workstation in use. They fail at once unless `TEST_RUNNER_MEMOS_UI_TESTS=1` is set. They also check that the app under test is the Debug build (`me.cyzr.memos.dev`) and that its store folder is new.
+UI tests take over the screen, the keyboard and the clipboard. Run them only in an isolated session, never on a workstation in use. They fail at once unless `TEST_RUNNER_MEMOS_UI_TESTS=1` is set. They also check that the app under test is the Debug build (`com.withmarfa.memos.dev`) and that its store folder is new.
 
 ```sh
 TEST_RUNNER_MEMOS_UI_TESTS=1 xcodebuild -project Memos.xcodeproj -scheme 'Memos UI Tests' -configuration Debug \
@@ -48,7 +48,7 @@ Pull requests run `.github/workflows/ci.yml` on hosted workers. Pushes to `main`
 | --- | --- | --- |
 | `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff. A change to only prose, `design/`, `marfa/`, `.codex/` or `.gitignore` runs no lane below. |
 | `Editor` | Linux | Format, typecheck, tests and build of `editor/` |
-| `App` | macOS | Generated project is current, build, `Full` plan, Release build, command line tool |
+| `App` | macOS | Generated project is current, build, `Full` plan, Release build |
 | `UI` | macOS | `UI` plan |
 | `CI result` | Linux | The one required check. It passes when every lane succeeded or was skipped by scope. |
 

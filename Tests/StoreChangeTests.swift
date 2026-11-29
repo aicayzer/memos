@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import Memos
 
-/// A store whose file another process can change, as the command line tool does.
+/// A store whose file another process can change, as another process does.
 actor ChangeableStore: MemoStore {
     enum Recovery: CaseIterable, Sendable { case conflict, missing }
     var memos: [Memo]
