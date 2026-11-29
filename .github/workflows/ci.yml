@@ -75,7 +75,8 @@ jobs:
     if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # Public pull requests run only on hosted workers.
     runs-on: xcode-27
-    timeout-minutes: 15
+    # The marfa-swift package compiles once for testing and again for Release, about 12 minutes each.
+    timeout-minutes: 40
     env:
       SIGNING: CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
     steps:

@@ -68,4 +68,5 @@ Measured over pull request runs from 31 October to 29 November 2026:
 
 - A pull request that changes only prose runs `Changes` and the roll-up in under 20 seconds.
 - Otherwise `Editor` takes under 30 seconds, `App` about 5 minutes (90th percentile 7) and `UI` about 8.5 minutes (90th percentile 9.7), and the two macOS lanes run in parallel once `Editor` has passed.
+- Since the app depends on marfa-swift (29 November 2026), compiling the package adds about 10 minutes to each build: `App` builds twice, for testing and for Release, so it takes about 30 minutes, and `UI` about 13.
 - The global shortcut test still waits about 10 seconds for each key it sends to another app while Memos takes the key: XCTest waits for the targeted app to become idle, and no setting removes the wait. Keep such keys to a minimum in new tests.
