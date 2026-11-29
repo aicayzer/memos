@@ -13,10 +13,23 @@ enum MarfaAccount {
 
     static func isSignInRedirect(_ url: URL) -> Bool { url.scheme == identifier && url.path() == redirect.path() }
 
-    static func authorization(server: URL, type: String) throws -> Authorization {
-        let place = MarfaPlace(server: server.absoluteString, type: type, tier: MarfaPlace.defaultTier, tags: [], store: "")
-        return try Authorization(server: server, client: .init(name: "Little Memos", redirect: redirect, scopes: place.scopes),
-                                 service: "\(identifier).marfa-sign-in")
+    static var service: String { "\(identifier).marfa-sign-in" }
+
+    private static func place(server: URL, type: String) -> MarfaPlace {
+        MarfaPlace(server: server.absoluteString, type: type, tier: MarfaPlace.defaultTier, tags: MarfaPlace.defaultTags, store: "")
+    }
+
+    static func authorization(server: URL, type: String, keychain: Keychain = .system) throws -> Authorization {
+        try Authorization(server: server, client: .init(name: "Little Memos", redirect: redirect, scopes: place(server: server, type: type).scopes),
+                          keychain: keychain, service: service)
+    }
+
+    /// The kept sign-in, only when it approved every scope Memos asks for. One that approved fewer, or was made
+    /// for another item type, counts as no sign-in, so the person is asked to sign in again.
+    static func credential(server: URL, type: String, keychain: Keychain = .system) -> Credential? {
+        guard let credential = try? authorization(server: server, type: type, keychain: keychain).credential(),
+              place(server: server, type: type).isGranted(by: credential.scopes) else { return nil }
+        return credential
     }
 
     /// `MARFA_API_URL` and `MARFA_API_KEY` stand in for a sign-in and keep the keychain out of the run.
@@ -24,14 +37,14 @@ enum MarfaAccount {
     static let connect: LibraryStore.Connector = { place in
         if let server = try Server.fromEnvironment() { return server }
         guard !AppDelegate.isTestHost, let url = URL(string: place.server),
-              let credential = try? authorization(server: url, type: place.type).credential() else { return nil }
+              let credential = credential(server: url, type: place.type) else { return nil }
         return try? Server(url: url, credential: credential)
     }
 
     /// Whether a sign-in can be used without asking the person, from the environment or the keychain.
     static func isSignedIn(server: URL, type: String) -> Bool {
         if (try? Server.fromEnvironment()) != nil { return true }
-        return (try? authorization(server: server, type: type).credential()) != nil
+        return credential(server: server, type: type) != nil
     }
 
     @MainActor

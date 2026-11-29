@@ -85,7 +85,9 @@ extension AppModel {
         guard await flush() else { return }
         storageError = nil
         do {
-            storageStatus = try await library.convertToMarfa(server: server.absoluteString, type: type, tier: tier, tags: tags)
+            let move = try await library.convertToMarfa(server: server.absoluteString, type: type, tier: tier, tags: tags)
+            storageStatus = move.status
+            await followMovedIDs(move.remapped)
             storageNotice = "Your memos are in Marfa. Changes are sent whenever Marfa can be reached."
             didConvertStorage()
         } catch { storageError = error.localizedDescription }
@@ -347,7 +349,7 @@ private struct MarfaSetupView: View {
                     }
                     TextField("Tags", text: $tags)
                 } footer: {
-                    Text("Each memo is one item of this type, with these tags. Memos shows only the items that have every tag.")
+                    Text("Each memo is one item of this type, with these tags. Memos shows only the items that have every tag. With no tags, Memos uses “\(MarfaPlace.defaultTags.joined(separator: ", "))”.")
                 }
                 if let serverURL, !itemType.isEmpty {
                     if signedIn {
@@ -355,6 +357,10 @@ private struct MarfaSetupView: View {
                     } else {
                         MarfaSignInControls(server: serverURL, type: itemType) { signedIn = true }
                     }
+                }
+                Section {
+                    Text("Memos already in Marfa stay there and appear alongside yours. A memo that came from Marfa gets the changes you made on this Mac. Memos needs to reach Marfa to move your memos.")
+                        .foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
@@ -458,6 +464,10 @@ private struct MarfaSignInControls: View {
             defer { working = false }
             do {
                 try await body()
+                guard MarfaAccount.isSignedIn(server: server, type: type) else {
+                    self.error = "Marfa allowed Memos less than it needs to keep your memos. Sign in again and allow everything Memos asks for."
+                    return
+                }
                 signedIn()
             } catch {
                 self.error = MarfaAccount.message(for: error)

@@ -338,6 +338,24 @@ final class AppModel {
 
     func didConvertStorage() { storeGeneration += 1 }
 
+    /// A move into Marfa gives some memos new IDs. The open memo, the history and the memo opened at launch
+    /// follow them before anything reads the new store, which no longer knows the old IDs.
+    func followMovedIDs(_ moved: [Memo.ID: Memo.ID]) async {
+        guard !moved.isEmpty else { return }
+        history.remap(moved)
+        if let last = defaults.string(forKey: Self.lastMemoKey).flatMap(UUID.init(uuidString:)), let new = moved[last] {
+            defaults.set(new.uuidString, forKey: Self.lastMemoKey)
+        }
+        guard let open = current, let new = moved[open.id] else { return }
+        let memo = Memo(id: new, markdown: open.markdown, favorite: open.favorite, createdAt: open.createdAt, updatedAt: open.updatedAt)
+        do {
+            _ = try await editor.rebind(to: String(describing: new))
+            current = memo
+        } catch {
+            show(memo, recording: false, keepingCaret: true)
+        }
+    }
+
     func start() async {
         await refreshStorage()
         guard current == nil else { return }
@@ -1017,6 +1035,11 @@ struct History: Equatable {
         guard canGoForward else { return nil }
         index += 1
         return ids[index]
+    }
+
+    /// A memo that took a new ID keeps its places in the stack.
+    mutating func remap(_ moved: [Memo.ID: Memo.ID]) {
+        ids = ids.map { moved[$0] ?? $0 }
     }
 
     /// A deleted memo leaves the stack altogether; the place in it moves back by what went before.

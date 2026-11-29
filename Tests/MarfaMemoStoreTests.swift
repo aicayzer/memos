@@ -1,6 +1,7 @@
 import Foundation
 import Marfa
 import MarfaTesting
+import Synchronization
 import Testing
 @testable import Memos
 
@@ -33,12 +34,23 @@ enum MarfaFixture {
     static func store(items: [Item] = []) async throws -> (MarfaMemoStore, FakeCopy, URL) {
         let fake = WorkingCopy.fake(items: items, itemTypes: [try await noteType()])
         let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
-        let store = MarfaMemoStore(copy: fake.copy, place: place(), cache: cache, hasServer: true)
+        let store = try MarfaMemoStore(copy: fake.copy, place: place(), cache: cache, hasServer: true)
         await store.start()
         return (store, fake, cache)
     }
 
     static let offline = MarfaError.noConnection(message: "The server can't be reached.")
+
+    static let gone = Refusal(reason: "not_found", code: "not_found", message: "The item is in the bin.", trashed: true)
+
+    static func png(_ tail: UInt8) -> Data { Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, tail, 2, 3]) }
+}
+
+/// Answers whether something has happened yet, from any thread.
+final class Flag: Sendable {
+    private let value = Mutex(false)
+    func raise() { value.withLock { $0 = true } }
+    var isRaised: Bool { value.withLock { $0 } }
 }
 
 @Suite struct MarfaMemoStoreTests {
@@ -212,6 +224,120 @@ enum MarfaFixture {
         var iterator = events.makeAsyncIterator()
         let told: Void? = await iterator.next()
         #expect(told != nil)
+    }
+
+    @Test func severalRefusedEditsOfADeletedMemoBecomeOneMemoWithTheNewest() async throws {
+        let seeded = MarfaFixture.item("Open in the editor\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "First edit\n")
+        try await Task.sleep(for: .milliseconds(5))
+        _ = try await store.update(id, markdown: "Second edit\n")
+        try await Task.sleep(for: .milliseconds(5))
+        _ = try await store.update(id, markdown: "Third edit\n")
+        await store.drained()
+
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        await store.drained()
+        let memos = try await store.list(matching: nil)
+        let recovered = memos.filter { $0.id != id }
+        #expect(recovered.map(\.markdown) == ["Third edit\n"])
+        #expect(await store.status().problem == "“Third edit” was deleted in Marfa, so your changes were saved as a new memo.")
+        let refusedLeft = try await fake.copy.queue.all().filter { $0.kind == .updateItem && $0.itemId == seeded.id }
+        #expect(refusedLeft.isEmpty)
+    }
+
+    @Test func aDrainRunningWhenAConversionFreezesTheCopyFinishesBeforeTheRead() async throws {
+        let seeded = MarfaFixture.item("Before the move\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        let sending = Flag()
+        fake.verdict = { write in
+            guard write.kind == .updateItem else { return .accepted }
+            sending.raise()
+            Thread.sleep(forTimeInterval: 0.5)
+            return .refused(MarfaFixture.gone)
+        }
+        _ = try await store.update(id, markdown: "Edited while it was deleted elsewhere\n")
+        try await waitUntil { sending.isRaised }
+        await store.freeze()
+        let read = try await store.allMemos()
+        #expect(read.contains { $0.id != id && $0.markdown == "Edited while it was deleted elsewhere\n" })
+        await #expect(throws: StorageError.self) { _ = try await store.create(markdown: "While frozen\n") }
+    }
+
+    @Test func aFrozenCopyKeepsALostEditOnlyOnceThawed() async throws {
+        let seeded = MarfaFixture.item("Kept for later\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Edited, then frozen\n")
+        await store.drained()
+        await store.freeze()
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.allMemos().map(\.id) == [id])
+
+        await store.thaw()
+        try await waitUntil { try await store.list(matching: nil).contains { $0.id != id } }
+        #expect(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown) == ["Edited, then frozen\n"])
+    }
+
+    @Test func anImageAddedBackToAMemoIsNotAttachedAgain() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-images-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let image = try await store.save(MarfaFixture.png(7))
+        let memo = try await store.create(markdown: "With an image\n\n![](\(image.path))\n")
+        _ = try await store.update(memo.id, markdown: "Image removed\n")
+        _ = try await store.update(memo.id, markdown: "Image added back\n\n![](\(image.path))\n")
+        _ = try await store.bring(Memo(id: memo.id, markdown: "Brought again\n\n![](\(image.path))\n", favorite: false,
+                                       createdAt: memo.createdAt, updatedAt: memo.updatedAt), as: memo.id)
+        let files = try await store.copy.items.list(ListFilters(types: [MarfaPlace.imageType])).rows
+        let edges = try await store.copy.edges.to(memo.id.marfaID).filter { $0.edgeType == "attached-to" }
+        await store.close()
+        #expect(files.count == 1)
+        #expect(edges.count == 1)
+    }
+
+    @Test func tagsThatWouldListEveryNoteAreRefused() async throws {
+        #expect(MarfaPlace.tags(from: "") == MarfaPlace.defaultTags)
+        #expect(MarfaPlace.tags(from: " , favorite ,") == MarfaPlace.defaultTags)
+        #expect(MarfaPlace.tags(from: "work, memo, work") == ["work", "memo"])
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        for tags in [[], [MarfaPlace.favoriteTag], ["memo", MarfaPlace.favoriteTag], [" "]] {
+            var place = MarfaFixture.place()
+            place.tags = tags
+            #expect(throws: StorageError.self) { _ = try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true) }
+            await #expect(throws: StorageError.self) { _ = try await MarfaMemoStore.open(place: place, server: nil, cache: cache) }
+        }
+    }
+
+    @Test func aSignInCountsOnlyWhenItApprovedEveryScope() throws {
+        let server = try #require(URL(string: "https://marfa.invalid"))
+        let type = MarfaPlace.defaultType
+        let needed = MarfaFixture.place().scopes
+        let narrow = MemoryKeychain()
+        _ = try narrow.signIn(to: server, service: MarfaAccount.service, scopes: Array(needed.dropLast()))
+        #expect(MarfaAccount.credential(server: server, type: type, keychain: narrow.keychain) == nil)
+
+        let full = MemoryKeychain()
+        _ = try full.signIn(to: server, service: MarfaAccount.service, scopes: needed + ["offline_access"])
+        #expect(MarfaAccount.credential(server: server, type: type, keychain: full.keychain) != nil)
+        #expect(MarfaAccount.credential(server: server, type: "core.task", keychain: full.keychain) == nil)
     }
 }
 

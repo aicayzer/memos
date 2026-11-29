@@ -27,15 +27,29 @@ struct MarfaPlace: Codable, Equatable, Sendable {
     var marfaTier: Marfa.Tier { tier == .library ? .library : .feed }
 
     /// Tags as a person types them in Settings: separated by commas. Favorite is the app's own tag, so it
-    /// cannot also scope the list.
+    /// cannot also scope the list, and with no tag left the list would be every item of the type, so an empty
+    /// field means the default.
     static func tags(from text: String) -> [String] {
         var tags: [String] = []
         for tag in text.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) })
         where !tag.isEmpty && tag != favoriteTag && !tags.contains(tag) {
             tags.append(tag)
         }
-        return tags
+        return tags.isEmpty ? defaultTags : tags
     }
+
+    /// Refuses tags that would make every item of the type a memo, or make unfavoriting one hide it.
+    static func check(tags: [String]) throws {
+        guard !tags.isEmpty, !tags.contains(favoriteTag), !tags.contains(where: { $0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            throw StorageError.invalid("Memos needs at least one tag other than “\(favoriteTag)” to tell your memos apart. Storage has not changed.")
+        }
+    }
+
+    /// What the copy holds: the memos' type, and the images attached to them with their edges.
+    var sliceTypes: [String] { [type, Self.imageType] }
+
+    /// Whether a sign-in approved every scope Memos asks for.
+    func isGranted(by approved: [String]) -> Bool { Set(scopes).isSubset(of: approved) }
 
     /// The narrowest grant that lets Memos keep memos and their images.
     var scopes: [String] { ["\(type):write", "\(Self.imageType):write", "edge.attached-to:write", "edge.references:write"] }
@@ -55,7 +69,7 @@ struct MarfaStatus: Equatable, Sendable {
 /// queued there and sent by a drain, so everything works offline and nothing waits on the server.
 actor MarfaMemoStore: MemoStore, ImageStore {
     let place: MarfaPlace
-    let copy: WorkingCopy
+    nonisolated let copy: WorkingCopy
     private let cache: URL
     private let hasServer: Bool
     private var observed: [Memo.ID: String] = [:]
@@ -72,7 +86,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var closed = false
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-    init(copy: WorkingCopy, place: MarfaPlace, cache: URL, hasServer: Bool) {
+    init(copy: WorkingCopy, place: MarfaPlace, cache: URL, hasServer: Bool) throws {
+        try MarfaPlace.check(tags: place.tags)
         self.copy = copy
         self.place = place
         self.cache = cache
@@ -81,6 +96,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     /// Opens the copy without following it, so a conversion can fill it first; `start()` begins the follow.
     static func open(place: MarfaPlace, server: Server?, cache: URL) async throws -> MarfaMemoStore {
+        try MarfaPlace.check(tags: place.tags)
         let url = URL(fileURLWithPath: place.store)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let copy = try await WorkingCopy.open(store: url, server: server)
@@ -88,7 +104,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             await copy.close()
             throw StorageError.invalid("Another copy of Memos is using your Marfa memos. Quit it and try again.")
         }
-        return MarfaMemoStore(copy: copy, place: place, cache: cache, hasServer: server != nil)
+        return try MarfaMemoStore(copy: copy, place: place, cache: cache, hasServer: server != nil)
     }
 
     func start() async {
@@ -164,11 +180,26 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         guard hasServer, hydrating == nil, !closed else { return }
         hydrating = Task {
             do {
-                _ = try await copy.hydrate(types: [place.type], tier: SliceTier(place.marfaTier))
+                _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(place.marfaTier))
             } catch {
                 marfaLog.error("hydration: \(error.localizedDescription, privacy: .public)")
             }
             hydrating = nil
+        }
+    }
+
+    /// Fills the copy from the server before a conversion brings memos in, so it knows which memos Marfa
+    /// already holds. Moving to Marfa needs the server this once.
+    func fill() async throws {
+        guard hasServer else {
+            throw StorageError.invalid("Memos needs to sign in to Marfa to move your memos there. Storage has not changed.")
+        }
+        do {
+            _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(place.marfaTier))
+        } catch let error as MarfaError where error.isKeyRefusal {
+            throw StorageError.invalid("Marfa didn't accept the sign-in. Sign in again, then move your memos. Storage has not changed.")
+        } catch {
+            throw StorageError.invalid("Memos needs to reach Marfa once to move your memos there, and couldn't: \(error.localizedDescription) Storage has not changed.")
         }
     }
 
@@ -219,8 +250,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         guard let id = UUID(uuidString: item.id) else { return nil }
         let created = item.occurredDate ?? item.createdDate ?? .distantPast
         return Memo(id: id, markdown: item.properties["body"]?.string ?? "", favorite: item.tags.contains(MarfaPlace.favoriteTag),
-                    createdAt: JSONMemoStore.canonicalDate(created),
-                    updatedAt: JSONMemoStore.canonicalDate(item.updatedDate ?? created))
+                    createdAt: MemoFile.canonicalDate(created),
+                    updatedAt: MemoFile.canonicalDate(item.updatedDate ?? created))
     }
 
     private func reread(_ id: Memo.ID) async throws -> Memo {
@@ -298,9 +329,19 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         guard !frozen, !closed else { throw StorageError.invalid("Memos is moving your memos. Try again when it finishes.") }
     }
 
-    /// Writes are refused while a conversion reads the memos, so what it copies is what the copy holds.
-    func freeze() { frozen = true }
-    func thaw() { frozen = false }
+    /// Writes are refused while a conversion reads the memos. A drain already running finishes first, and an
+    /// edit it finds Marfa didn't keep becomes a new memo before the read, so what the conversion copies is
+    /// everything the copy holds.
+    func freeze() async {
+        frozen = true
+        await drained()
+        if let first = await keepLostEdits().first { problem = first }
+    }
+
+    func thaw() {
+        frozen = false
+        requestDrain()
+    }
 
     // MARK: Sending
 
@@ -337,22 +378,14 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     private func settle(_ report: DrainReport) async {
         if report.stopped != nil { keyRefused = true }
-        let answered = report.verdicts.filter { $0.verdict != nil }
-        guard !answered.isEmpty else { return }
-        let writes = (try? await copy.queue.all()) ?? []
         var problems: [String] = []
-        for verdict in answered {
-            let write = writes.first { $0.id == verdict.id }
+        for verdict in report.verdicts {
             switch verdict.verdict {
             case .conflicted?:
                 problems.append("This memo changed in Marfa while you were editing it. Marfa kept both versions, and your edit is in a separate memo.")
             case .refused(let refusal)?:
-                if verdict.kind == .updateItem, refusal.trashed || refusal.code == "not_found" || refusal.reason == "not_found",
-                   let markdown = write?.body["properties"]?.object?["body"]?.string {
-                    problems.append(await recover(markdown, refused: verdict.id))
-                } else {
-                    problems.append(Self.words(for: refusal))
-                }
+                // An edit of a deleted memo is told once, when it is kept.
+                if verdict.kind != .updateItem || !Self.isGone(refusal) { problems.append(Self.words(for: refusal)) }
             case .blocked(_, let refusal)?:
                 problems.append(refusal.map(Self.words) ?? "Marfa is holding back a change until it can take it.")
             case .dead?:
@@ -361,21 +394,60 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 break
             }
         }
+        // A frozen copy is being read by a conversion, which keeps the lost edits itself before it reads.
+        if !frozen { problems = await keepLostEdits() + problems }
         // Writes that waited on a refused one are refused after it, so the first problem is the cause. It stays
         // until a newer one replaces it, since a later clean drain doesn't undo it.
         if let first = problems.first { problem = first }
-        _ = try? await copy.queue.forgetAnswered()
     }
 
-    /// An edit of a memo deleted elsewhere is kept as a new memo rather than lost.
-    private func recover(_ markdown: String, refused write: String) async -> String {
-        do {
-            let memo = try await insert(markdown)
-            _ = try? await copy.queue.discard(write)
-            return "“\(memo.title)” was deleted in Marfa, so your changes were saved as a new memo."
-        } catch {
-            return "“\(Memo.title(for: markdown))” was deleted in Marfa, and your changes couldn't be saved: \(error.localizedDescription)"
+    private static func isGone(_ refusal: Refusal) -> Bool {
+        refusal.trashed || refusal.code == "not_found" || refusal.reason == "not_found"
+    }
+
+    /// Text Marfa answered without keeping, because the memo was deleted there: an edit it refused, or a create
+    /// of an ID it already held, which it acknowledges and leaves as it was.
+    private func lostBody(_ write: QueuedWrite) -> String? {
+        guard let sent = write.body["properties"]?.object?["body"]?.string else { return nil }
+        switch (write.kind, write.verdict) {
+        case (.updateItem, .refused(let refusal)?):
+            return Self.isGone(refusal) ? sent : nil
+        case (.createItem, .accepted?):
+            guard let answer = write.answer?.object, answer["acknowledged"]?.bool == true,
+                  let stored = answer["item"]?.object else { return nil }
+            let kept = stored["state"]?.string == "active" && stored["type"]?.string == place.type
+                && stored["properties"]?.object?["body"]?.string == sent
+            return kept ? nil : sent
+        default:
+            return nil
         }
+    }
+
+    /// Keeps each memo's lost text as one new memo, its newest only, and lets the answered writes go. Returns
+    /// a problem for each memo.
+    private func keepLostEdits() async -> [String] {
+        guard !closed, let writes = try? await copy.queue.all() else { return [] }
+        var lost: [(item: String, writes: [(write: QueuedWrite, body: String)])] = []
+        for write in writes {
+            guard let item = write.itemId, let body = lostBody(write) else { continue }
+            if let index = lost.firstIndex(where: { $0.item == item }) { lost[index].writes.append((write, body)) }
+            else { lost.append((item, [(write, body)])) }
+        }
+        var problems: [String] = []
+        for (_, group) in lost {
+            // Queue order breaks a tie, so the later of two writes in one millisecond wins.
+            guard let newest = group.enumerated().max(by: { ($0.element.write.queuedAt, $0.offset) < ($1.element.write.queuedAt, $1.offset) })?
+                .element.body else { continue }
+            do {
+                let memo = try await insert(newest)
+                for (write, _) in group { _ = try? await copy.queue.discard(write.id) }
+                problems.append("“\(memo.title)” was deleted in Marfa, so your changes were saved as a new memo.")
+            } catch {
+                problems.append("“\(Memo.title(for: newest))” was deleted in Marfa, and your changes couldn't be saved: \(error.localizedDescription)")
+            }
+        }
+        _ = try? await copy.queue.forgetAnswered()
+        return problems
     }
 
     private static func words(for refusal: Refusal) -> String {
@@ -395,13 +467,39 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     // MARK: Conversion
 
-    /// A memo brought in by a conversion: its own ID, creation date and favorite. Nothing is sent until the
+    enum Brought: Equatable {
+        /// Marfa held no item with the ID, so the memo was created with its creation date.
+        case created
+        /// Marfa already held the memo, which now carries this Mac's body, favorite and tags.
+        case updated
+        /// Something other than a memo here holds the ID, so the memo needs another.
+        case idTaken
+    }
+
+    /// Brings a memo from this Mac in under `id`, with its favorite. A memo the filled copy already holds gets an
+    /// edit against the version held, only where it differs; any other is created. Nothing is sent until the
     /// conversion is committed.
-    func importMemo(_ memo: Memo, as id: UUID) async throws {
-        let tags = place.tags + (memo.favorite ? [MarfaPlace.favoriteTag] : [])
-        _ = try await copy.items.create(Draft(type: place.type, properties: ["body": .string(memo.markdown)], tags: tags,
-                                              tier: place.marfaTier, id: id.marfaID, occurredAt: ItemDate.instant(memo.createdAt)))
-        try await attach(ImageReference.references(in: memo.markdown), to: id)
+    func bring(_ memo: Memo, as id: UUID) async throws -> Brought {
+        let references = ImageReference.references(in: memo.markdown)
+        guard let item = try await copy.items.get(id.marfaID) else {
+            let tags = place.tags + (memo.favorite ? [MarfaPlace.favoriteTag] : [])
+            _ = try await copy.items.create(Draft(type: place.type, properties: ["body": .string(memo.markdown)], tags: tags,
+                                                  tier: place.marfaTier, id: id.marfaID, occurredAt: ItemDate.instant(memo.createdAt)))
+            try await attach(references, to: id)
+            return .created
+        }
+        guard item.type == place.type, item.tier == place.marfaTier else { return .idTaken }
+        if item.properties["body"]?.string != memo.markdown {
+            _ = try await copy.items.update(id.marfaID, Edit(properties: ["body": .string(memo.markdown)], baseVersion: item.version))
+        }
+        for tag in place.tags + (memo.favorite ? [MarfaPlace.favoriteTag] : []) where !item.tags.contains(tag) {
+            _ = try await copy.tags.add(tag, to: id.marfaID)
+        }
+        if !memo.favorite, item.tags.contains(MarfaPlace.favoriteTag) {
+            _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: id.marfaID)
+        }
+        try await attach(references, to: id)
+        return .updated
     }
 
     /// The bytes of an image a memo refers to, from the copy or the image cache, checked against the hash
@@ -460,14 +558,30 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     private func attach(_ paths: Set<String>, to id: UUID) async throws {
+        var attached: Set<String>?
         for path in paths.sorted() {
             let file = cachedURL(path)
             // Bytes only in Marfa are already attached to the memo that brought them.
             guard FileManager.default.fileExists(atPath: file.path),
                   let type = ImageType.named(file.pathExtension) else { continue }
+            if attached == nil { attached = try await attachedImages(of: id) }
+            // An image removed from the memo and added back is still attached to it.
+            guard attached?.contains(Self.hash(of: path)) == false else { continue }
             _ = try await copy.items.attach(to: id.marfaID, file: file, Attachment(
                 mimeType: type.mimeType, title: file.lastPathComponent, type: MarfaPlace.imageType, tier: place.marfaTier))
+            attached?.insert(Self.hash(of: path))
         }
+    }
+
+    /// The hashes of the images the copy holds attached to a memo.
+    private func attachedImages(of id: UUID) async throws -> Set<String> {
+        var hashes: Set<String> = []
+        for edge in try await copy.edges.to(id.marfaID) where edge.edgeType == "attached-to" {
+            guard let file = try? await copy.items.get(edge.fromId), file.type == MarfaPlace.imageType else { continue }
+            let named = file.properties["blob_ref"]?.string ?? file.properties["title"]?.string ?? ""
+            if let hash = named.split(separator: ":").last.map({ String($0.prefix(64)) }), hash.count == 64 { hashes.insert(hash) }
+        }
+        return hashes
     }
 
     private func cachedURL(_ path: String) -> URL { cache.appending(path: path) }

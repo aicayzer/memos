@@ -23,6 +23,17 @@ import Testing
         #expect(history.back() == a)
     }
 
+    @Test func aMemoGivenANewIDKeepsItsPlaces() {
+        var history = History()
+        let a = UUID(), b = UUID(), c = UUID(), moved = UUID()
+        history.push(a); history.push(b); history.push(c)
+        _ = history.back()
+        history.remap([a: moved])
+        #expect(history.back() == moved)
+        #expect(history.forward() == b)
+        #expect(history.forward() == c)
+    }
+
     @Test func pushingTheCurrentEntryAgainIsIgnored() {
         var history = History()
         let a = UUID()

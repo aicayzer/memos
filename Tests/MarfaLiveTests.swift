@@ -47,7 +47,7 @@ struct MarfaLiveTests {
         let reader = try await WorkingCopy.open(store: root.appending(path: "reader/reader.marfa"), server: server)
         var failure: (any Error)?
         do {
-            let status = try await store.convertToMarfa(server: url, tags: tags)
+            let status = try await store.convertToMarfa(server: url, tags: tags).status
             #expect(status.mode == .marfa)
             try await waitUntil(timeout: .seconds(180)) {
                 guard let marfa = await store.marfaStatus() else { return false }
