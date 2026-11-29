@@ -34,12 +34,7 @@ actor JSONMemoStore: MemoStore {
         return try reading { memos in
             memos.values
                 .filter { needle.isEmpty || $0.markdown.localizedCaseInsensitiveContains(needle) }
-                .sorted { a, b in
-                    if a.favorite != b.favorite { return a.favorite }
-                    if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
-                    if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
-                    return a.id.uuidString < b.id.uuidString
-                }
+                .sorted(by: Memo.listOrder)
         }
     }
 
@@ -49,7 +44,7 @@ actor JSONMemoStore: MemoStore {
 
     func create(markdown: String) throws -> Memo {
         let now = Date()
-        let memo = Memo(id: UUID(), markdown: markdown, favorite: false, createdAt: now, updatedAt: now)
+        let memo = Memo(id: .v7(at: now), markdown: markdown, favorite: false, createdAt: now, updatedAt: now)
         return try writing(memo.id) { memos in memos[memo.id] = memo }
     }
 

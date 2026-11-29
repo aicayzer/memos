@@ -38,6 +38,7 @@ final class AppModel {
     var replacementText = ""
     var showingReplacement = false
     var storageStatus: StorageStatus?
+    var marfaStatus: MarfaStatus?
     var convertingStorage = false
     var storageError: String?
     var spotlightError: String?

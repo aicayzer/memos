@@ -16,31 +16,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingMemoID: UUID?
 
     /// The test host must not touch the real store or defaults, and must not hand over to a running app.
-    private static let isTestHost = ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("XCTest") }
+    nonisolated static let isTestHost = ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("XCTest") }
 
     /// One fixed folder, cleared at launch and at exit: a host the test runner kills cannot pile up files.
-    private static let testHostFolder = FileManager.default.temporaryDirectory.appending(path: "memos-test-host")
+    nonisolated static let testHostFolder = FileManager.default.temporaryDirectory.appending(path: "memos-test-host")
 
     override init() {
-        let store: LibraryStore
-        let defaults = Self.isTestHost ? UserDefaults(suiteName: "tests-\(UUID().uuidString)")! : .standard
-        do {
-            if Self.isTestHost {
-                try? FileManager.default.removeItem(at: Self.testHostFolder)
-                try FileManager.default.createDirectory(at: Self.testHostFolder, withIntermediateDirectories: true)
-                store = LibraryStore(fileURL: Self.testHostFolder.appending(path: "store.json"))
-                model = AppModel(
-                    store: store, images: store,
-                    defaults: defaults
-                )
-            } else {
-                // Another file, inside the container, for a run that must not show the real memos.
-                store = try LibraryStore.inApplicationSupport()
-                model = AppModel(store: store, images: store)
-            }
-        } catch {
-            fatalError("memo store unavailable: \(error)")
+        if Self.isTestHost {
+            try? FileManager.default.removeItem(at: Self.testHostFolder)
+            do { try FileManager.default.createDirectory(at: Self.testHostFolder, withIntermediateDirectories: true) }
+            catch { fatalError("memo store unavailable: \(error)") }
         }
+        let store = LibraryStore.shared
+        model = Self.isTestHost
+            ? AppModel(store: store, images: store, defaults: UserDefaults(suiteName: "tests-\(UUID().uuidString)")!)
+            : AppModel(store: store, images: store)
         super.init()
         if Self.isTestHost { KeyboardShortcuts.isEnabled = false }
         if !Self.isTestHost {
@@ -90,7 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// memos://memo/<id> opens a memo.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
+        // The Marfa sign-in's redirect is answered by its web session, not here.
+        for url in urls where !MarfaAccount.isSignInRedirect(url) {
             if url.host() == "memo", let id = UUID(uuidString: url.lastPathComponent) {
                 openMemo(id)
             } else {

@@ -14,7 +14,7 @@ struct NewMemoIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<MemoEntity> {
-        let store = try MemoIntents.store()
+        let store = LibraryStore.shared
         let memo = try await store.create(markdown: text.hasSuffix("\n") ? text : text + "\n")
         return .result(value: MemoEntity(memo))
     }
@@ -32,7 +32,7 @@ struct AppendToMemoIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<MemoEntity> {
-        let store = try MemoIntents.store()
+        let store = LibraryStore.shared
         let found = try await MemoIntents.memo(memo, in: store)
         let saved = try await store.update(found.id, markdown: Memo.appending(text, to: found.markdown), expecting: found.markdown)
         return .result(value: MemoEntity(saved))
@@ -71,7 +71,7 @@ struct SearchMemosIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<[MemoEntity]> {
-        let memos = try await MemoIntents.store().list(matching: query)
+        let memos = try await LibraryStore.shared.list(matching: query)
         return .result(value: memos.map(MemoEntity.init))
     }
 }
@@ -87,7 +87,7 @@ struct FavoriteMemoIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<MemoEntity> {
-        let store = try MemoIntents.store()
+        let store = LibraryStore.shared
         return .result(value: MemoEntity(try await store.setFavorite(memo.id, true)))
     }
 }
@@ -103,7 +103,7 @@ struct UnfavoriteMemoIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<MemoEntity> {
-        let store = try MemoIntents.store()
+        let store = LibraryStore.shared
         return .result(value: MemoEntity(try await store.setFavorite(memo.id, false)))
     }
 }
@@ -119,7 +119,7 @@ struct DeleteMemoIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        let store = try MemoIntents.store()
+        let store = LibraryStore.shared
         let found = try await MemoIntents.memo(memo, in: store)
         // The framework has no name for deleting, so the question carries it.
         try await requestConfirmation(
