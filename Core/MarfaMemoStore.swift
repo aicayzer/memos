@@ -333,7 +333,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .write: break
         }
         // A drain or the follow may move the row on before this lands; the edit goes on the version read, and Marfa
-        // keeps both texts if its own changed since.
+        // keeps both texts if its own changed since, where the type's merge policy keeps both copies of `body`.
         _ = try await copy.items.updateAsRead(id.marfaID, Edit(properties: Self.edit(markdown, of: item), baseVersion: item.version))
         let added = ImageReference.references(in: markdown).subtracting(ImageReference.references(in: current.markdown))
         try await attach(added, to: id)
