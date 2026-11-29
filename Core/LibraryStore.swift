@@ -598,7 +598,8 @@ actor LibraryStore: MemoStore, ImageStore {
 
     /// A fresh directory is used every time. Retired files are recovery snapshots, never input to a later
     /// toggle, so notes deleted in either mode cannot come back on the next conversion. From Marfa, the
-    /// memos come from the copy alone, so this works offline unless an image's bytes are not held.
+    /// memos come from the copy alone, so this works offline unless an image's bytes are not held or a text is on
+    /// its way for a memo the copy no longer shows.
     func convert(toMarkdown enabled: Bool, parent: URL? = nil, bookmark: Data? = nil) async throws -> StorageStatus {
         if let store = try await marfaStore() {
             return try await convert(from: store, toMarkdown: enabled, parent: parent, bookmark: bookmark)
