@@ -31,11 +31,30 @@ struct AppendToMemoIntent: AppIntent {
         Summary("Add \(\.$text) to \(\.$memo)")
     }
 
-    func perform() async throws -> some IntentResult & ReturnsValue<MemoEntity> {
-        let store = LibraryStore.shared
-        let found = try await MemoIntents.memo(memo, in: store)
-        let saved = try await store.update(found.id, markdown: Memo.appending(text, to: found.markdown), expecting: found.markdown)
-        return .result(value: MemoEntity(saved))
+    func perform() async throws -> some IntentResult & ReturnsValue<MemoEntity> & ProvidesDialog {
+        let (saved, message) = try await MemoIntents.append(text, to: memo.id, in: LibraryStore.shared)
+        return .result(value: MemoEntity(saved), dialog: IntentDialog(stringLiteral: message ?? "Added to “\(saved.title)”."))
+    }
+}
+
+extension MemoIntents {
+    /// Adds `text` to a memo. Text that can't go into it, because the memo changed elsewhere or is gone, becomes a
+    /// new memo with what the memo held, as an edit in the app does, and the message says so.
+    static func append(_ text: String, to id: Memo.ID, in store: any MemoStore) async throws -> (memo: Memo, message: String?) {
+        guard let found = try await store.get(id) else {
+            let created = try await store.create(markdown: Memo.appending(text, to: ""))
+            return (created, "Memos couldn’t find that memo, so the text is in a new memo.")
+        }
+        let markdown = Memo.appending(text, to: found.markdown)
+        do {
+            return (try await store.update(id, markdown: markdown, expecting: found.markdown), nil)
+        } catch StorageError.conflict {
+            let created = try await store.create(markdown: markdown)
+            return (created, "“\(found.title)” changed elsewhere, so the memo with your text added is a new memo. The original is unchanged.")
+        } catch MemoStoreError.missing {
+            let created = try await store.create(markdown: markdown)
+            return (created, "“\(found.title)” was deleted elsewhere, so the memo with your text added is a new memo.")
+        }
     }
 }
 
