@@ -15,29 +15,29 @@ enum MarfaAccount {
 
     static var service: String { "\(identifier).marfa-sign-in" }
 
-    private static func place(server: URL, type: String) -> MarfaPlace {
-        MarfaPlace(server: server.absoluteString, type: type, tier: MarfaPlace.defaultTier, tags: MarfaPlace.defaultTags, store: "")
+    private static func place(server: URL) -> MarfaPlace {
+        MarfaPlace(server: server.absoluteString, tier: MarfaPlace.defaultTier, tags: MarfaPlace.defaultTags, store: "")
     }
 
-    static func authorization(server: URL, type: String, keychain: Keychain = .system) throws -> Authorization {
-        try Authorization(server: server, client: .init(name: "Little Memos", redirect: redirect, scopes: place(server: server, type: type).scopes),
+    static func authorization(server: URL, keychain: Keychain = .system) throws -> Authorization {
+        try Authorization(server: server, client: .init(name: "Little Memos", redirect: redirect, scopes: place(server: server).scopes),
                           keychain: keychain, service: service)
     }
 
-    /// The kept sign-in, only when it approved every scope Memos asks for. One that approved fewer, or was made
-    /// for another item type, counts as no sign-in, so the person is asked to sign in again. A keychain that
-    /// can't be read throws `KeychainUnreadable`, which is not the same as no sign-in.
-    static func credential(server: URL, type: String, keychain: Keychain = .system) throws -> Credential? {
+    /// The kept sign-in, only when it approved every scope Memos asks for. One that approved fewer counts as no
+    /// sign-in, so the person is asked to sign in again. A keychain that can't be read throws `KeychainUnreadable`,
+    /// which is not the same as no sign-in.
+    static func credential(server: URL, keychain: Keychain = .system) throws -> Credential? {
         let kept: Credential?
-        do { kept = try authorization(server: server, type: type, keychain: keychain).credential() }
+        do { kept = try authorization(server: server, keychain: keychain).credential() }
         catch { throw KeychainUnreadable(underlying: error) }
-        guard let kept, isGranted(kept, type: type) else { return nil }
+        guard let kept, isGranted(kept) else { return nil }
         return kept
     }
 
-    /// Whether a sign-in approved every scope Memos asks for to keep memos of `type`.
-    static func isGranted(_ credential: Credential, type: String) -> Bool {
-        MarfaPlace(server: "", type: type, tier: MarfaPlace.defaultTier, tags: MarfaPlace.defaultTags, store: "").isGranted(by: credential.scopes)
+    /// Whether a sign-in approved every scope Memos asks for to keep memos.
+    static func isGranted(_ credential: Credential) -> Bool {
+        MarfaPlace(server: "", tier: MarfaPlace.defaultTier, tags: MarfaPlace.defaultTags, store: "").isGranted(by: credential.scopes)
     }
 
     struct KeychainUnreadable: LocalizedError {
@@ -56,30 +56,30 @@ enum MarfaAccount {
         { place in
             if let server = try Server.fromEnvironment(environment) { return server }
             guard let keychain, let url = URL(string: place.server),
-                  let credential = try credential(server: url, type: place.type, keychain: keychain) else { return nil }
+                  let credential = try credential(server: url, keychain: keychain) else { return nil }
             return try? Server(url: url, credential: credential)
         }
     }
 
     /// Whether a sign-in can be used without asking the person, from the environment or the keychain.
-    static func isSignedIn(server: URL, type: String) throws -> Bool {
+    static func isSignedIn(server: URL) throws -> Bool {
         if (try? Server.fromEnvironment()) != nil { return true }
-        return try credential(server: server, type: type) != nil
+        return try credential(server: server) != nil
     }
 
     @MainActor
-    static func signIn(server: URL, type: String) async throws -> Credential {
+    static func signIn(server: URL) async throws -> Credential {
         let anchor = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? ASPresentationAnchor()
-        return try await authorization(server: server, type: type).signIn(presentingFrom: anchor)
+        return try await authorization(server: server).signIn(presentingFrom: anchor)
     }
 
-    static func startDeviceSignIn(server: URL, type: String) async throws -> DeviceSignIn {
-        try await authorization(server: server, type: type).startDeviceSignIn()
+    static func startDeviceSignIn(server: URL) async throws -> DeviceSignIn {
+        try await authorization(server: server).startDeviceSignIn()
     }
 
-    static func signOut(server: URL, type: String) async throws {
+    static func signOut(server: URL) async throws {
         guard (try? Server.fromEnvironment()) == nil else { return }
-        _ = try await authorization(server: server, type: type).signOut()
+        _ = try await authorization(server: server).signOut()
     }
 
     /// A sign-in error in words a person can act on.

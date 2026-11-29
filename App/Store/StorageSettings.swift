@@ -79,20 +79,20 @@ extension AppModel {
         marfaStatus = await library.marfaStatus()
     }
 
-    func moveToMarfa(server: URL, type: String, tier: MarfaPlace.Tier, tags: [String]) async {
+    func moveToMarfa(server: URL, tier: MarfaPlace.Tier, tags: [String]) async {
         guard !convertingStorage, let library = store as? LibraryStore else { return }
         convertingStorage = true
         defer { convertingStorage = false }
         guard await flush() else { return }
         storageError = nil
         do {
-            let move = try await library.convertToMarfa(server: server.absoluteString, type: type, tier: tier, tags: tags)
+            let move = try await library.convertToMarfa(server: server.absoluteString, tier: tier, tags: tags)
             storageStatus = move.status
             await followMovedIDs(move.remapped)
             storageNotice = "Your memos are in Marfa. Changes are sent whenever Marfa can be reached."
             if move.keptApart > 0 {
                 let memos = move.keptApart == 1 ? "1 memo was" : "\(move.keptApart) memos were"
-                storageNotice! += " \(memos) changed in Marfa after you last changed them here, so Marfa's version stays and your text is in a separate memo."
+                storageNotice! += " \(memos) different in Marfa, so Marfa's version stays and your text is in a separate memo."
             }
             didConvertStorage()
         } catch { storageError = error.localizedDescription }
@@ -116,7 +116,7 @@ extension AppModel {
         guard let library = store as? LibraryStore, let place = storageStatus?.retiredMarfa else { return }
         do {
             try await library.forgetRetiredMarfa(confirming: unsent)
-            if let server = URL(string: place.server) { try await MarfaAccount.signOut(server: server, type: place.type) }
+            if let server = URL(string: place.server) { try await MarfaAccount.signOut(server: server) }
             storageNotice = "Signed out of Marfa."
         } catch { storageError = MarfaAccount.message(for: error) }
         await refreshStorage()
@@ -179,7 +179,7 @@ struct StorageSettingsView: View {
         }
         .sheet(isPresented: $signingInAgain) {
             if let place = model.storageStatus?.marfa, let server = URL(string: place.server) {
-                MarfaSignInSheet(server: server, type: place.type)
+                MarfaSignInSheet(server: server)
             }
         }
         .task { await model.refreshStorage() }
@@ -283,7 +283,7 @@ struct StorageSettingsView: View {
         }
         let changes = count == 1 ? "1 change hasn't" : "\(count) changes haven't"
         let them = count == 1 ? "it" : "them"
-        return "\(changes) reached Marfa. Your memos on this Mac keep \(them), but Marfa won't get \(them) once you sign out."
+        return "\(changes) reached Marfa. Your memos on this Mac already have \(them), including any memo Marfa didn't accept, but Marfa won't get \(them) once you sign out."
     }
 
     @ViewBuilder
@@ -311,7 +311,7 @@ struct StorageSettingsView: View {
 
     private func conversionMessage(to choice: StorageStatus.Mode) -> String {
         if mode == .marfa {
-            return "All memos and images will be copied from Marfa to this Mac. Your memos stay in Marfa, but changes you make in Memos will no longer reach it."
+            return "All memos and images will be copied from Marfa to this Mac, including memos Marfa didn't accept. Your memos stay in Marfa, but changes you make in Memos will no longer reach it."
         }
         return choice == .markdown
             ? "All memos and images will be converted to files. Previous storage is kept for recovery."
@@ -324,7 +324,6 @@ private struct MarfaSetupView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var server = ""
-    @State private var type = MarfaPlace.defaultType
     @State private var tier = MarfaPlace.defaultTier
     @State private var tags = MarfaPlace.defaultTags.joined(separator: ", ")
     @State private var signedIn = false
@@ -334,8 +333,6 @@ private struct MarfaSetupView: View {
               url.host() != nil else { return nil }
         return url
     }
-
-    private var itemType: String { type.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -347,24 +344,23 @@ private struct MarfaSetupView: View {
                     Text("The address of your Marfa.")
                 }
                 Section {
-                    TextField("Item Type", text: $type)
                     Picker("Tier", selection: $tier) {
                         Text("Library").tag(MarfaPlace.Tier.library)
                         Text("Feed").tag(MarfaPlace.Tier.feed)
                     }
                     TextField("Tags for New Memos", text: $tags, prompt: Text("None"))
                 } footer: {
-                    Text("Every note of this type in this tier is a memo, whichever app made it. New memos get these tags.")
+                    Text("Every note in this tier is a memo, whichever app made it. New memos get these tags.")
                 }
-                if let serverURL, !itemType.isEmpty {
+                if let serverURL {
                     if signedIn {
                         Section { Label("Signed in", systemImage: "checkmark.circle") }
                     } else {
-                        MarfaSignInControls(server: serverURL, type: itemType) { signedIn = true }
+                        MarfaSignInControls(server: serverURL) { signedIn = true }
                     }
                 }
                 Section {
-                    Text("Notes already there appear in Memos too. A memo that came from Marfa keeps whichever version changed last; if both changed, Marfa's version stays and yours becomes a separate memo. Every other memo is added as new. Memos needs to reach Marfa to move your memos.")
+                    Text("Notes already there appear in Memos too. A memo that came from Marfa takes your changes if only you changed it since. If Marfa changed it too, or Memos can't tell, Marfa's version stays and yours becomes a separate memo. Every other memo is added as new. Memos needs to reach Marfa to move your memos.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -375,23 +371,22 @@ private struct MarfaSetupView: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Move Memos to Marfa") {
                     guard let serverURL else { return }
-                    let (type, tier, tags) = (itemType, tier, MarfaPlace.tags(from: tags))
+                    let (tier, tags) = (tier, MarfaPlace.tags(from: tags))
                     dismiss()
-                    Task { await model.moveToMarfa(server: serverURL, type: type, tier: tier, tags: tags) }
+                    Task { await model.moveToMarfa(server: serverURL, tier: tier, tags: tags) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(serverURL == nil || itemType.isEmpty || !signedIn)
+                .disabled(serverURL == nil || !signedIn)
             }
             .padding()
         }
         .frame(width: 460)
         .onChange(of: server) { checkSignIn() }
-        .onChange(of: type) { checkSignIn() }
     }
 
     private func checkSignIn() {
-        guard let serverURL, !itemType.isEmpty else { signedIn = false; return }
-        do { signedIn = try MarfaAccount.isSignedIn(server: serverURL, type: itemType) }
+        guard let serverURL else { signedIn = false; return }
+        do { signedIn = try MarfaAccount.isSignedIn(server: serverURL) }
         catch {
             signedIn = false
             model.storageError = MarfaAccount.message(for: error)
@@ -402,14 +397,13 @@ private struct MarfaSetupView: View {
 /// Signing in again after Marfa refused the sign-in the copy had.
 private struct MarfaSignInSheet: View {
     let server: URL
-    let type: String
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
-                MarfaSignInControls(server: server, type: type) {
+                MarfaSignInControls(server: server) {
                     dismiss()
                     Task { await model.marfaSignedIn() }
                 }
@@ -429,7 +423,6 @@ private struct MarfaSignInSheet: View {
 /// Sign in through the browser, or with a code entered on another device.
 private struct MarfaSignInControls: View {
     let server: URL
-    let type: String
     let signedIn: () -> Void
     @State private var deviceSignIn: DeviceSignIn?
     @State private var working = false
@@ -444,10 +437,10 @@ private struct MarfaSignInControls: View {
                 ProgressView("Waiting for you to approve the sign-in…")
             } else {
                 HStack {
-                    Button("Sign In with Browser…") { run { try await MarfaAccount.signIn(server: server, type: type) } }
+                    Button("Sign In with Browser…") { run { try await MarfaAccount.signIn(server: server) } }
                     Button("Sign In with a Code…") {
                         run {
-                            let sign = try await MarfaAccount.startDeviceSignIn(server: server, type: type)
+                            let sign = try await MarfaAccount.startDeviceSignIn(server: server)
                             deviceSignIn = sign
                             defer { deviceSignIn = nil }
                             return try await sign.credential()
@@ -462,7 +455,7 @@ private struct MarfaSignInControls: View {
         } header: {
             Text("Sign In")
         } footer: {
-            Text("Memos asks only to keep memos of this type and their images.")
+            Text("Memos asks only to keep notes and their images.")
         }
     }
 
@@ -474,7 +467,7 @@ private struct MarfaSignInControls: View {
             defer { working = false }
             do {
                 let credential = try await body()
-                guard MarfaAccount.isGranted(credential, type: type) else {
+                guard MarfaAccount.isGranted(credential) else {
                     self.error = "Marfa allowed Memos less than it needs to keep your memos. Sign in again and allow everything Memos asks for."
                     return
                 }

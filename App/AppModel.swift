@@ -43,6 +43,8 @@ final class AppModel {
     var storageError: String?
     var spotlightError: String?
     var storageNotice: String?
+    /// Why Marfa didn't accept the memo on screen, which stays on this Mac.
+    var notSent: String?
     /// A refused typed edit, shown briefly at the foot of the memo instead of an alert.
     var editNotice: String?
     @ObservationIgnored private var editNoticeTimer: Task<Void, Never>?
@@ -813,13 +815,21 @@ final class AppModel {
 
     private func show(_ memo: Memo, recording: Bool = true, keepingCaret: Bool = false) {
         if memo.id != current?.id, overlay == .find { dismissOverlay(restoringEditor: false) }
+        if memo.id != current?.id { notSent = nil }
         current = memo
+        Task { await refreshNotSent() }
         editor.documentID = String(describing: memo.id)
         savedMarkdown = memo.markdown
         unsaved = nil
         if recording { history.push(memo.id) }
         defaults.set(memo.id.uuidString, forKey: Self.lastMemoKey)
         if keepingCaret { editor.reload(memo.markdown) } else { editor.load(memo.markdown) }
+    }
+
+    private func refreshNotSent() async {
+        guard let id = current?.id, let library = store as? LibraryStore else { notSent = nil; return }
+        let reason = await library.notSent(id)
+        if current?.id == id { notSent = reason }
     }
 
     private func changed(_ markdown: String) {
@@ -854,6 +864,7 @@ final class AppModel {
             await refreshStorage()
             await followRecreatedMemos()
             storeGeneration += 1
+            await refreshNotSent()
             guard let id = current?.id else { return }
             // Flush against the loaded revision; a conflict keeps both versions before any reload.
             guard await flush() else { return }

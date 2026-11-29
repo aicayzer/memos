@@ -36,7 +36,7 @@ final class OutcomeBox: Sendable {
 
     private static func held(_ memo: Memo, body: String? = nil, favorite: Bool? = nil) -> Draft {
         let tags = MarfaPlace.defaultTags + ((favorite ?? memo.favorite) ? [MarfaPlace.favoriteTag] : [])
-        return Draft(type: MarfaPlace.defaultType, properties: ["body": .string(body ?? memo.markdown)], tags: tags,
+        return Draft(type: MarfaPlace.noteType, properties: ["body": .string(body ?? memo.markdown)], tags: tags,
                      tier: .library, id: memo.id.marfaID)
     }
 
@@ -52,7 +52,7 @@ final class OutcomeBox: Sendable {
         defer { try? FileManager.default.removeItem(at: root) }
         let first = try await store.save(Self.png(1))
         let second = try await store.save(Self.png(2))
-        _ = try await store.update(old.id, markdown: "Older memo\n\n![](\(first.path))\n", expecting: nil)
+        _ = try await store.update(old.id, markdown: "Older memo\n\n![](\(first.path))\n", expecting: old.markdown)
         let shared = try await store.create(markdown: "# Both images\n\n![](\(first.path))\n![](\(second.path))\n")
         let plain = try await store.create(markdown: "Plain | table\n--- | ---\na | b\n")
         let before = try await store.list(matching: nil)
@@ -136,10 +136,10 @@ final class OutcomeBox: Sendable {
         #expect(move.status.marfa?.tags == [])
     }
 
-    /// The memos went to Marfa and came back, so Marfa still holds them. Since then this Mac changed some,
-    /// Marfa changed some, and Marfa has notes of its own. Marfa takes every seeded item at the fill, so a memo
-    /// this Mac last changed before then counts as older, and one changed "tomorrow" as newer.
-    @Test func memosMarfaAlreadyHoldsKeepTheLaterChangeAndItsOwnNotesStay() async throws {
+    /// The memos went to Marfa and came back, so Marfa still holds them, and Marfa has notes of its own. No copy of
+    /// Marfa is left to say what it had, so a memo whose text differs is kept twice, whichever side changed later,
+    /// and nothing is sent over Marfa's text. A memo with the same text keeps Marfa's favorite.
+    @Test func withNoRecordOfMarfaEveryDifferentMemoIsKeptTwiceAndItsOwnNotesStay() async throws {
         let past = Self.date(0)
         let future = Date.now.addingTimeInterval(86_400)
         func mac(_ body: String, favorite: Bool = false, id: UUID = .v7(), at updated: Date) -> Memo {
@@ -157,7 +157,7 @@ final class OutcomeBox: Sendable {
         let (store, root) = try fixture([edited, unfavorited, unchanged, bothEdited, favoritedInMarfa, added, legacy], fill: { store in
             for draft in seeds { _ = try await store.copy.items.create(draft) }
             for (body, tags) in [("Only in Marfa\n", [String]()), ("Made by another app\n", ["reading"])] {
-                _ = try await store.copy.items.create(Draft(type: MarfaPlace.defaultType, properties: ["body": .string(body)], tags: tags,
+                _ = try await store.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string(body)], tags: tags,
                                                             tier: .library, id: UUID.v7().marfaID))
             }
         })
@@ -166,13 +166,14 @@ final class OutcomeBox: Sendable {
         let move = try await store.convertToMarfa(server: Self.server)
         #expect(move.status.mode == .marfa)
         #expect(Set(move.remapped.keys) == [added.id, legacy.id])
-        #expect(move.keptApart == 1)
+        #expect(move.keptApart == 2)
         let moved = try await store.list(matching: nil)
-        #expect(moved.count == 7 + 1 + 2)
+        #expect(moved.count == 7 + 2 + 2)
         #expect(Set(moved.map(\.id)).count == moved.count)
         func memo(_ id: Memo.ID?) -> Memo? { moved.first { $0.id == id } }
-        #expect(memo(edited.id)?.markdown == edited.markdown)
-        #expect(memo(unfavorited.id)?.favorite == false)
+        #expect(memo(edited.id)?.markdown == "Edited on this Mac\n")
+        #expect(moved.contains { $0.id != edited.id && $0.markdown == edited.markdown })
+        #expect(memo(unfavorited.id)?.favorite == true)
         #expect(memo(unchanged.id)?.markdown == unchanged.markdown)
         #expect(memo(bothEdited.id).map { [$0.markdown, "\($0.favorite)"] } == ["Changed in Marfa\n", "false"])
         #expect(moved.contains { $0.id != bothEdited.id && $0.markdown == bothEdited.markdown && $0.favorite })
@@ -182,44 +183,12 @@ final class OutcomeBox: Sendable {
         #expect(moved.contains { $0.markdown == "Only in Marfa\n" })
         #expect(moved.contains { $0.markdown == "Made by another app\n" })
         let writes = try await #require(try await store.marfaStore()).copy.queue.all()
-        #expect(writes.filter { $0.kind == .updateItem }.compactMap(\.itemId) == [edited.id.marfaID])
-    }
-
-    /// Copying the memos out and signing out keeps no copy of Marfa, so moving in again tells a memo unchanged
-    /// here by when the memos left.
-    @Test func afterCopyAndSignOutAMemoChangedOnlyInMarfaIsNotKeptTwice() async throws {
-        let (maker, root) = try fixture()
-        defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await maker.create(markdown: "Untouched here\n")
-        _ = try await maker.create(markdown: "Edited here\n")
-        _ = try await maker.convertToMarfa(server: Self.server)
-        _ = try await maker.convert(toMarkdown: false)
-        try await maker.forgetRetiredMarfa(confirming: try #require(try await maker.retiredMarfaUnsent()))
-        let back = try await maker.list(matching: nil)
-        let untouched = try #require(back.first { $0.markdown == "Untouched here\n" })
-        let edited = try #require(back.first { $0.markdown == "Edited here\n" })
-        try await Task.sleep(for: .milliseconds(20))
-        _ = try await maker.update(edited.id, markdown: "Edited here, after leaving\n", expecting: nil)
-        try await Task.sleep(for: .milliseconds(20))
-
-        let (seedUntouched, seedEdited) = (Self.held(untouched, body: "Changed in Marfa\n"), Self.held(edited, body: "Also changed in Marfa\n"))
-        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { store in
-            for draft in [seedUntouched, seedEdited] { _ = try await store.copy.items.create(draft) }
-        })
-        let move = try await store.convertToMarfa(server: Self.server)
-        #expect(move.remapped.isEmpty)
-        #expect(move.keptApart == 1)
-        let moved = try await store.list(matching: nil)
-        #expect(moved.first { $0.id == untouched.id }?.markdown == "Changed in Marfa\n")
-        #expect(moved.first { $0.id == edited.id }?.markdown == "Also changed in Marfa\n")
-        #expect(moved.contains { $0.id != edited.id && $0.markdown == "Edited here, after leaving\n" })
-        #expect(!moved.contains { $0.markdown == "Untouched here\n" })
-        #expect(moved.count == 3)
+        #expect(!writes.contains { $0.kind == .updateItem })
     }
 
     /// An edit made offline never reached Marfa, and the person gave it up when signing out after copying the
     /// memos out. The edit is still this Mac's text, so moving in again after Marfa changed the memo keeps both.
-    @Test func anEditGivenUpAtSignOutStillCountsAsChangedHere() async throws {
+    @Test func anEditGivenUpAtSignOutIsKeptWhenMovingInAgain() async throws {
         let (maker, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await maker.create(markdown: "Untouched here\n")
@@ -229,7 +198,7 @@ final class OutcomeBox: Sendable {
         let untouched = try #require(inMarfa.first { $0.markdown == "Untouched here\n" })
         let offline = try #require(inMarfa.first { $0.markdown == "As Marfa has it\n" })
         #expect(move.remapped.values.contains(offline.id))
-        _ = try await maker.update(offline.id, markdown: "Edited offline\n", expecting: nil)
+        _ = try await maker.update(offline.id, markdown: "Edited offline\n", expecting: offline.markdown)
         _ = try await maker.convert(toMarkdown: false)
         let unsent = try #require(try await maker.retiredMarfaUnsent())
         #expect(unsent.writes.contains { $0.itemId == offline.id.marfaID })
@@ -242,14 +211,14 @@ final class OutcomeBox: Sendable {
             for draft in seeds { _ = try await store.copy.items.create(draft) }
         })
         let again = try await store.convertToMarfa(server: Self.server)
-        #expect(again.keptApart == 1)
+        #expect(again.keptApart == 2)
         let moved = try await store.list(matching: nil)
         #expect(moved.first { $0.id == offline.id }?.markdown == "Edited in Marfa\n")
         #expect(moved.contains { $0.id != offline.id && $0.markdown == "Edited offline\n" })
-        // A memo whose writes all reached Marfa is still judged by when the memos left.
+        // Nothing says which side changed a memo whose writes all reached Marfa, so it is kept twice too.
         #expect(moved.first { $0.id == untouched.id }?.markdown == "Also edited in Marfa\n")
-        #expect(!moved.contains { $0.markdown == "Untouched here\n" })
-        #expect(moved.count == 3)
+        #expect(moved.contains { $0.id != untouched.id && $0.markdown == "Untouched here\n" })
+        #expect(moved.count == 4)
     }
 
     /// A locked keychain is not a reason to stop the library: the copy opens offline and says why.
@@ -267,7 +236,7 @@ final class OutcomeBox: Sendable {
                                  connect: MarfaAccount.connector(keychain: keychain.keychain, environment: [:]))
         #expect(try await store.list(matching: nil).map(\.id) == [moved])
         let created = try await store.create(markdown: "Written while the keychain is locked\n")
-        _ = try await store.update(moved, markdown: "Edited while the keychain is locked\n", expecting: nil)
+        _ = try await store.update(moved, markdown: "Edited while the keychain is locked\n", expecting: "Already in Marfa\n")
         #expect(Set(try await store.list(matching: nil).map(\.markdown))
             == ["Written while the keychain is locked\n", "Edited while the keychain is locked\n"])
         #expect(try await store.get(created.id) != nil)
@@ -332,7 +301,7 @@ final class OutcomeBox: Sendable {
         defer { try? FileManager.default.removeItem(at: root) }
         let memo = try await maker.create(markdown: "Collides with a feed note\n")
         let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { store in
-            _ = try await store.copy.items.create(Draft(type: MarfaPlace.defaultType, properties: ["body": .string("In the feed\n")],
+            _ = try await store.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string("In the feed\n")],
                                                         tags: MarfaPlace.defaultTags, tier: .feed, id: memo.id.marfaID))
         })
         let move = try await store.convertToMarfa(server: Self.server)
@@ -387,6 +356,126 @@ final class OutcomeBox: Sendable {
         #expect(!FileManager.default.fileExists(atPath: place.store))
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "marfa-cache").path))
         #expect(try await store.create(markdown: "A fresh start\n").id.isVersion7)
+    }
+
+    /// The review's proof: after Copy and Sign Out no copy of Marfa is left, so nothing knows the text both last
+    /// held. A file time set ahead must not let this Mac's text write over what was typed in Marfa since.
+    @Test func afterCopyAndSignOutAFileTimeSetAheadNeverWritesOverMarfa() async throws {
+        let (maker, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await maker.create(markdown: "Original\n")
+        _ = try await maker.convertToMarfa(server: Self.server)
+        let folder = try await maker.convert(toMarkdown: true, parent: root).location
+        try await maker.forgetRetiredMarfa(confirming: try #require(try await maker.retiredMarfaUnsent()))
+        let memo = try #require(try await maker.list(matching: nil).first)
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) where file.pathExtension == "md" {
+            try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(60)], ofItemAtPath: file.path)
+        }
+
+        let seed = Self.held(memo, body: "Typed in Marfa on the phone\n")
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { store in _ = try await store.copy.items.create(seed) })
+        let move = try await store.convertToMarfa(server: Self.server)
+        #expect(move.keptApart == 1)
+        #expect(Set(try await store.list(matching: nil).map(\.markdown)) == ["Original\n", "Typed in Marfa on the phone\n"])
+        #expect(try await store.get(memo.id)?.markdown == "Typed in Marfa on the phone\n")
+        let writes = try await #require(try await store.marfaStore()).copy.queue.all()
+        #expect(!writes.contains { $0.kind == .updateItem })
+    }
+
+    /// Another app changed a memo's file and set its time back, to before the memos left Marfa. The text is still
+    /// this Mac's own, so moving in keeps it beside Marfa's.
+    @Test func aFileEditedWithItsTimeSetBackIsStillKept() async throws {
+        let (maker, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await maker.create(markdown: "Original\n")
+        _ = try await maker.convertToMarfa(server: Self.server)
+        let folder = try await maker.convert(toMarkdown: true, parent: root).location
+        try await maker.forgetRetiredMarfa(confirming: try #require(try await maker.retiredMarfaUnsent()))
+        let memo = try #require(try await maker.list(matching: nil).first)
+        let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "md" })
+        let text = try String(contentsOf: file, encoding: .utf8)
+        try text.replacingOccurrences(of: "Original", with: "Edited by another app").write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-3_600)], ofItemAtPath: file.path)
+        #expect(try await maker.get(memo.id)?.markdown == "Edited by another app\n")
+
+        let seed = Self.held(memo)
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { store in _ = try await store.copy.items.create(seed) })
+        let move = try await store.convertToMarfa(server: Self.server)
+        #expect(move.keptApart == 1)
+        #expect(Set(try await store.list(matching: nil).map(\.markdown)) == ["Original\n", "Edited by another app\n"])
+    }
+
+    /// A memo Marfa refused to create is never lost: it stays listed with the reason while signed in, and Copy and
+    /// Sign Out keeps it as a memo.
+    @Test(arguments: [Refusal(reason: "validation", code: "too_large", message: "The memo is too long."),
+                      Refusal(reason: "invalid_properties", code: "invalid_properties", message: nil)])
+    func aMemoMarfaRefusedSurvivesCopyAndSignOut(refusal: Refusal) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-refused-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        fake.verdict = { write in write.kind == .createItem ? .refused(refusal) : .accepted }
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
+            try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
+        })
+        _ = try await store.convertToMarfa(server: Self.server)
+        let memo = try await store.create(markdown: "Refused by Marfa\n")
+        let marfa = try #require(try await store.marfaStore())
+        await marfa.requestDrain()
+        await marfa.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Refused by Marfa\n"])
+        let reason = try #require(await store.notSent(memo.id))
+        #expect(reason.contains(refusal.message.map { String($0.dropLast()) } ?? "invalid properties"))
+
+        let back = try await store.convert(toMarkdown: false)
+        #expect(back.mode == .inside)
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Refused by Marfa\n"])
+        try await store.forgetRetiredMarfa(confirming: try #require(try await store.retiredMarfaUnsent()))
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Refused by Marfa\n"])
+        #expect(await store.notSent(memo.id) == nil)
+    }
+
+    /// Whether the earlier Marfa library still holds unsent changes can't be told when it can't be read, so the
+    /// move in stops rather than give them up unseen.
+    @Test func aRetiredLibraryThatCantBeReadStopsTheMoveIn() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await store.create(markdown: "Kept here\n")
+        _ = try await store.convertToMarfa(server: Self.server)
+        let retired = try #require(try await store.convert(toMarkdown: false).retiredMarfa)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: retired.store)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: retired.store) }
+        await #expect(throws: (any Error).self) { _ = try await WorkingCopy.unsentWrites(in: URL(fileURLWithPath: retired.store)) }
+
+        await #expect {
+            _ = try await store.convertToMarfa(server: Self.server)
+        } throws: { ($0 as? StorageError)?.errorDescription?.contains("couldn't read your earlier Marfa library") == true }
+        #expect(try await store.status().mode == .inside)
+        #expect(try await store.status().retiredMarfa == retired)
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Kept here\n"])
+    }
+
+    /// Signing out without copying while an earlier Marfa library is still on this Mac would leave the current copy
+    /// nowhere to go if it couldn't be removed, so it refuses before switching.
+    @Test func signingOutWithoutCopyingWaitsForTheEarlierLibrary() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let place = try #require(try await store.convertToMarfa(server: Self.server).status.marfa)
+        _ = try await store.create(markdown: "In Marfa, never sent\n")
+        let manifest = root.appending(path: "store.json.storage.json")
+        var location = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        var earlier = try #require(location["marfa"] as? [String: Any])
+        earlier["store"] = root.appending(path: "marfa/earlier/memos.marfa").path
+        location["retiredMarfa"] = earlier
+        try JSONSerialization.data(withJSONObject: location).write(to: manifest, options: .atomic)
+
+        let unsent = try #require(try await store.marfaUnsent())
+        await #expect {
+            _ = try await store.leaveMarfa(confirming: unsent)
+        } throws: { ($0 as? StorageError)?.errorDescription?.contains("earlier Marfa library") == true }
+        #expect(try await store.status().mode == .marfa)
+        #expect(FileManager.default.fileExists(atPath: place.store))
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["In Marfa, never sent\n"])
     }
 
     @Test func aMissingImageStopsAConversionEitherWay() async throws {
@@ -553,7 +642,7 @@ final class OutcomeBox: Sendable {
         await model.open(older.id)
         #expect(model.current?.id == older.id)
 
-        await model.moveToMarfa(server: try #require(URL(string: "https://marfa.invalid")), type: MarfaPlace.defaultType,
+        await model.moveToMarfa(server: try #require(URL(string: "https://marfa.invalid")),
                                 tier: .library, tags: MarfaPlace.defaultTags)
         #expect(model.storageError == nil)
         let moved = try #require(try await store.list(matching: nil).first { $0.markdown == older.markdown })

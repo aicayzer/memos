@@ -9,9 +9,9 @@ import Foundation
 /// - Both changed, or there no longer holds the memo or refused the text: there stays, and here becomes a separate
 ///   memo.
 ///
-/// A side changed when its text differs from the text both last held. When that text is unknown, the side that
-/// changed later counts as changed, and here counts as changed too unless it is known not to be. Text is given up
-/// only when the person confirms it, at a sign-out that shows it.
+/// A side changed when its text differs from `base`, the text both last held. When that text is unknown, a text
+/// that differs counts as changed on both sides, so neither is written over: a file's time or a server's clock
+/// can't tell which side changed. Text is given up only when the person confirms it, at a sign-out that shows it.
 enum TextRule {
     enum Outcome: Equatable, Sendable {
         case nothing
@@ -19,27 +19,11 @@ enum TextRule {
         case keepApart
     }
 
-    enum Base: Equatable, Sendable {
-        /// The text both places last held.
-        case text(String)
-        /// No common text is known. `changedHere` is nil when whether here changed is unknown too.
-        case times(thereIsNewer: Bool, changedHere: Bool?)
-    }
-
-    static func decide(here: String, there: String?, base: Base) -> Outcome {
+    static func decide(here: String, there: String?, base: String?) -> Outcome {
         guard let there else { return .keepApart }
         guard here != there else { return .nothing }
-        let changedHere: Bool
-        let changedThere: Bool
-        switch base {
-        case .text(let base):
-            changedHere = here != base
-            changedThere = there != base
-        case .times(let thereIsNewer, let known):
-            changedHere = !thereIsNewer || (known ?? true)
-            changedThere = thereIsNewer
-        }
-        guard changedHere else { return .nothing }
-        return changedThere ? .keepApart : .write
+        guard let base else { return .keepApart }
+        guard here != base else { return .nothing }
+        return there == base ? .write : .keepApart
     }
 }
