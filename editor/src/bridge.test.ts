@@ -6,7 +6,7 @@ import {
   type DiagnosticReport,
   type EditorEvents,
   type EditorOptions,
-} from '@aicayzer/inkkit'
+} from '@withmarfa/inkkit'
 
 // The page the app loads, driven as the app drives it: through window.editor, with what the page
 // posts to the host collected. InkKit itself is reached only to type, as a key press does.

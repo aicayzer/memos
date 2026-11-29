@@ -1,4 +1,4 @@
-import { InkKitError, type InkKitEditor } from '@aicayzer/inkkit'
+import { InkKitError, type InkKitEditor } from '@withmarfa/inkkit'
 
 const reasons = new Set([
   'matching-budget',

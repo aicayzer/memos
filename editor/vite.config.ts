@@ -8,7 +8,7 @@ export default defineConfig({
     __INKKIT_VERSION__: JSON.stringify(
       JSON.parse(
         readFileSync(
-          new URL('../package.json', import.meta.resolve('@aicayzer/inkkit/core')),
+          new URL('../package.json', import.meta.resolve('@withmarfa/inkkit/core')),
           'utf8',
         ),
       ).version,

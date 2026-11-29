@@ -22,7 +22,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 - `Core/` holds the memo model and the store. `App/` holds the rest of the app, with the icon under `App/Resources/`.
 - `Tests/` is the Swift Testing target and `UITests/` the XCTest UI target. `TestPlans/` holds the test plans, which `project.yml` wires into the schemes.
 - `scripts/` holds the build, CI-scope and release scripts. `ci_scripts/` holds the Xcode Cloud hook. `Config/Signing.xcconfig` is committed; `Config/Local.xcconfig` is ignored local signing.
-- `editor/` is the Vite host bootstrap for `@aicayzer/inkkit`, built into one offline HTML file during the app build. [editor/BRIDGE.md](editor/BRIDGE.md) defines the message protocol.
+- `editor/` is the Vite host bootstrap for `@withmarfa/inkkit`, built into one offline HTML file during the app build. [editor/BRIDGE.md](editor/BRIDGE.md) defines the message protocol.
 
 ## Development builds
 

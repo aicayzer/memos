@@ -13,8 +13,8 @@ import {
   type ImageImportContext,
   type PortableImage,
   type TextInputPreferences,
-} from '@aicayzer/inkkit'
-import '@aicayzer/inkkit/style.css'
+} from '@withmarfa/inkkit'
+import '@withmarfa/inkkit/style.css'
 import './style.css'
 import { errorFields } from './diagnostics'
 
