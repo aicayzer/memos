@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@withmarfa/inkkit':
-        specifier: 0.8.0
-        version: 0.8.0
+        specifier: 0.8.1
+        version: 0.8.1
     devDependencies:
       '@types/node':
         specifier: ^26.6.2
@@ -336,8 +336,8 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@withmarfa/inkkit@0.8.0':
-    resolution: {integrity: sha512-IiLvd8WK/R+Ii/GMF/pgBxu9EAd9hZ2VwVd7+/Nmv+z6a/C+Jht8SEj9kzLX+ZWcHLdfDIBGx/eRCYa+nILN/A==}
+  '@withmarfa/inkkit@0.8.1':
+    resolution: {integrity: sha512-bRj8dFQ9eOt65UifT59aXbun89lY/vBIxiuLomkLqPymgJGXuonwAKn40AVaBfA2k55rq7Ocl/6d+RHWW8dJIA==}
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -920,7 +920,7 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@withmarfa/inkkit@0.8.0': {}
+  '@withmarfa/inkkit@0.8.1': {}
 
   assertion-error@2.0.1: {}
 
