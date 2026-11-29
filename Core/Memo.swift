@@ -86,7 +86,12 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
     }
 
     private static func withoutHeadingMarks(_ text: Substring) -> Substring {
-        var inner = text.drop(while: { $0 == "#" })
+        let marks = text.prefix(while: { $0 == "#" })
+        // As in CommonMark, one to six marks open a heading only when a space, a tab or the line's end follows.
+        guard marks.count <= 6, text.dropFirst(marks.count).first.map({ $0 == " " || $0 == "\t" }) ?? true else {
+            return text
+        }
+        var inner = text.dropFirst(marks.count)
         // A closing run of marks only counts when a space precedes it, as in CommonMark.
         let closing = inner.reversed().prefix(while: { $0 == "#" }).count
         if closing > 0, inner.dropLast(closing).last == " " { inner = inner.dropLast(closing) }
