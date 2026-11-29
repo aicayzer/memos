@@ -51,7 +51,8 @@ struct MarfaPlace: Codable, Equatable, Sendable {
     /// Whether a sign-in approved every scope Memos asks for.
     func isGranted(by approved: [String]) -> Bool { Set(scopes).isSubset(of: approved) }
 
-    /// The narrowest grant that lets Memos keep memos and their images.
+    /// The narrowest grant that lets Memos keep memos and their images. Memos writes the `attached-to` edge;
+    /// the copy writes a `references` edge for each image a body embeds.
     var scopes: [String] { ["\(type):write", "\(Self.imageType):write", "edge.attached-to:write", "edge.references:write"] }
 }
 

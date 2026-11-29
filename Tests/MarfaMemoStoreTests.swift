@@ -307,9 +307,13 @@ final class Flag: Sendable {
                                        createdAt: memo.createdAt, updatedAt: memo.updatedAt), as: memo.id)
         let files = try await store.copy.items.list(ListFilters(types: [MarfaPlace.imageType])).rows
         let edges = try await store.copy.edges.to(memo.id.marfaID).filter { $0.edgeType == "attached-to" }
+        let references = try await store.copy.edges.from(memo.id.marfaID).filter { $0.edgeType == "references" }
         await store.close()
         #expect(files.count == 1)
         #expect(edges.count == 1)
+        // The embed makes the copy write a references edge of its own, so the grant needs edge.references:write.
+        #expect(references.map(\.toId) == files.map(\.id))
+        #expect(place.scopes.contains("edge.references:write"))
     }
 
     @Test func tagsThatWouldListEveryNoteAreRefused() async throws {
