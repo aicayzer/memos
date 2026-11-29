@@ -182,6 +182,78 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
+    /// The memos went to Marfa and back to Markdown files, and the old copy still holds the text both last had.
+    /// Marfa edited two, this Mac edited one of those and a third, then another app touched every file, so this
+    /// Mac's times are all later. Moving in again decides by text, not by time: Marfa's edit stays, the memo both
+    /// changed is kept twice, and only this Mac's own edit is sent.
+    @Test(.timeLimit(.minutes(2))) func movingInAgainWithTheOldCopyDecidesByTextNotFileTimes() async throws {
+        guard let url = LiveServer.url, let server = try Server.fromEnvironment() else {
+            Issue.record("the environment names no server")
+            return
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appending(path: "reader"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tag = "memos-live-\(UUID().uuidString.lowercased().prefix(8))"
+        let tags = MarfaPlace.defaultTags + [tag]
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), connect: { _ in try Server.fromEnvironment() })
+        let first = [
+            try await store.create(markdown: "# Edited in Marfa\n"),
+            try await store.create(markdown: "# Edited in both\n"),
+            try await store.create(markdown: "# Edited on this Mac\n"),
+        ]
+        let reader = try await WorkingCopy.open(store: root.appending(path: "reader/reader.marfa"), server: server)
+        var failure: (any Error)?
+        do {
+            let move = try await store.convertToMarfa(server: url, tags: tags)
+            let ids = try first.map { try #require(move.remapped[$0.id]) }
+            let (marfaOnly, both, macOnly) = (ids[0], ids[1], ids[2])
+            try await Self.waitUntilSent(store)
+            let folder = try await store.convert(toMarkdown: true, parent: root).location
+            #expect(try await store.retiredMarfaUnsent()?.writes.isEmpty == true)
+
+            _ = try await reader.hydrate(types: [MarfaPlace.defaultType], tier: SliceTier(.library))
+            for (id, body) in [(marfaOnly, "# Edited in Marfa\n\nLater, in Marfa.\n"), (both, "# Edited in both\n\nIn Marfa.\n")] {
+                let held = try #require(try await reader.items.get(id.marfaID))
+                _ = try await reader.items.update(id.marfaID, Edit(properties: ["body": .string(body)], baseVersion: held.version))
+            }
+            #expect(try await reader.queue.drain().verdicts.allSatisfy { $0.verdict == .accepted })
+            _ = try await store.update(both, markdown: "# Edited in both\n\nOn this Mac.\n", expecting: nil)
+            _ = try await store.update(macOnly, markdown: "# Edited on this Mac\n\nOn this Mac.\n", expecting: nil)
+            for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) where file.pathExtension == "md" {
+                try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(60)], ofItemAtPath: file.path)
+            }
+
+            let again = try await store.convertToMarfa(server: url, tags: tags)
+            #expect(again.remapped.isEmpty)
+            #expect(again.keptApart == 1)
+            try await Self.waitUntilSent(store)
+            let moved = try await store.list(matching: nil)
+            #expect(moved.first { $0.id == marfaOnly }?.markdown == "# Edited in Marfa\n\nLater, in Marfa.\n")
+            #expect(moved.first { $0.id == both }?.markdown == "# Edited in both\n\nIn Marfa.\n")
+            #expect(moved.contains { $0.id != both && $0.markdown == "# Edited in both\n\nOn this Mac.\n" })
+            #expect(moved.first { $0.id == macOnly }?.markdown == "# Edited on this Mac\n\nOn this Mac.\n")
+            #expect(await store.marfaStatus()?.problem == nil)
+            #expect(try await store.retiredMarfaUnsent() == nil)
+            let writes = try await #require(try await store.marfaStore()).copy.queue.all()
+            #expect(!writes.contains { $0.kind == .updateItem && $0.itemId != macOnly.marfaID })
+
+            _ = try await reader.hydrate(types: [MarfaPlace.defaultType], tier: SliceTier(.library))
+            let onServer = try await reader.items.list(ListFilters(types: [MarfaPlace.defaultType], tags: [tag])).rows
+            let bodies = Dictionary(uniqueKeysWithValues: onServer.map { ($0.id, $0.properties["body"]?.string) })
+            #expect(bodies[marfaOnly.marfaID] == "# Edited in Marfa\n\nLater, in Marfa.\n")
+            #expect(bodies[both.marfaID] == "# Edited in both\n\nIn Marfa.\n")
+            #expect(bodies[macOnly.marfaID] == "# Edited on this Mac\n\nOn this Mac.\n")
+            #expect(bodies.values.contains("# Edited in both\n\nOn this Mac.\n"))
+            #expect(onServer.count == 4)
+        } catch {
+            failure = error
+        }
+        try await removeEverything(tagged: tag, images: [], from: reader)
+        await reader.close()
+        if let failure { throw failure }
+    }
+
     /// The memos went to the feed and came back, with the feed's own notes, then move to the library. The feed
     /// still holds them, and the library's copy holds none of it, so every memo takes a new ID there and nothing
     /// collides with the feed's.
