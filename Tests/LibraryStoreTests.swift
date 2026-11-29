@@ -29,10 +29,10 @@ import Testing
             var memo = Memo(id: UUID(), markdown: "Date\n", favorite: false,
                             createdAt: Date(timeIntervalSince1970: 1790113017 + Double(milliseconds) / 1000),
                             updatedAt: Date(timeIntervalSince1970: 1790113017 + Double(milliseconds) / 1000))
-            memo = try #require(JSONMemoStore.decodeMemos(JSONMemoStore.encodeMemos([memo])).first)
+            memo = try #require(MemoFile.decode(MemoFile.encode([memo])).first)
             let original = memo
             for _ in 0..<10 {
-                memo = try #require(JSONMemoStore.decodeMemos(JSONMemoStore.encodeMemos([memo])).first)
+                memo = try #require(MemoFile.decode(MemoFile.encode([memo])).first)
                 #expect(memo == original)
             }
         }
