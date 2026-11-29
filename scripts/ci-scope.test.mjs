@@ -14,6 +14,10 @@ test('any source, workflow or script change keeps the lanes', () => {
   assert.equal(needsBuild(['editor/src/main.ts']), true)
 })
 
+test('a file the build reads keeps the lanes', () => {
+  assert.equal(needsBuild(['LICENSE']), true)
+})
+
 test('an empty diff keeps the lanes', () => {
   assert.equal(needsBuild([]), true)
 })

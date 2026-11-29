@@ -1,0 +1,62 @@
+name: CodeQL
+
+# Analyzes the workflows and the editor's TypeScript. The app's Swift is not
+# analyzed here: CodeQL reads Swift from a traced build on macOS, where the
+# runners are scarce.
+#
+# A pull request or a push to `main` that changes only documentation or agent
+# instructions starts no run. CodeQL is not a required check, so a run that
+# never starts leaves no check pending. A draft pull request is analyzed once
+# it is marked ready for review, and on every push after that. A weekly run
+# analyzes the whole tree.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - LICENSE
+      - ".codex/**"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "**/*.md"
+      - LICENSE
+      - ".codex/**"
+  schedule:
+    - cron: "41 4 * * 1"
+
+concurrency:
+  # A draft and a ready pull request have groups of their own, so a draft's
+  # run, queued a moment after the ready one, never cancels it. Other events
+  # get a group each, so a run on `main` is never cancelled by a later push.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.pull_request.draft && 'draft' || 'ready') || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}

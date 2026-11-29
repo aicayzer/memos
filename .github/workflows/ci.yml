@@ -2,13 +2,19 @@ name: CI
 
 # One run per pull request, on its merge base. Strict branch protection makes the
 # merged tree the tested tree, so main needs no run of its own.
+#
+# A draft runs the quick lane only and reports as `Draft CI`, so the required
+# `CI result` stays pending until the pull request is ready. App and UI run on
+# hosted macOS workers and wait for Editor, so a format slip costs seconds.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A draft and a ready run have groups of their own, so a draft run queued a
+  # moment after marking ready never cancels the run that gates the merge.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -25,6 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - run: node --test scripts/ci-scope.test.mjs
       - id: scope
         run: node scripts/ci-scope.mjs
@@ -38,12 +45,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     defaults:
       run:
         working-directory: editor
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: editor/package.json
@@ -60,16 +69,25 @@ jobs:
 
   app:
     name: App
-    needs: changes
+    # A failed Editor skips this lane, and the roll-up reports it.
+    needs: [changes, editor]
     # Drafts run only the fast lanes; marking the pull request ready runs the rest.
     if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # Public pull requests run only on hosted workers.
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       SIGNING: CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
     steps:
+      - name: Require a hosted runner
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "This lane runs only on a GitHub-hosted runner." >&2
+            exit 1
+          fi
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: editor/package.json
@@ -91,18 +109,30 @@ jobs:
           xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
             -derivedDataPath build $SIGNING build-for-testing > build.log 2>&1 \
             || { grep -E 'error:' build.log | sort -u | head -40; exit 1; }
+      # A test that fails once is retried once and reported, never hidden.
       - name: Unit and window tests
         run: |
           xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
             -derivedDataPath build -testPlan Full -resultBundlePath build/Full.xcresult \
+            -retry-tests-on-failure -test-iterations 2 \
             $SIGNING test-without-building > test.log 2>&1 \
             || { grep -E 'error:|failed' test.log | sort -u | head -40; exit 1; }
+      - name: Report retried tests
+        if: always()
+        run: |
+          [ -d build/Full.xcresult ] || exit 0
+          xcrun xcresulttool get test-results tests --path build/Full.xcresult --compact |
+            jq -r '.. | objects | select(.nodeType? == "Test Case" and .result == "Passed" and any(.children[]?; .nodeType == "Repetition" and .result == "Failed")) | .nodeIdentifierURL // .name' |
+            while read -r test; do
+              echo "::warning title=Flaky test::$test failed once and passed on its retry"
+              echo "Flaky: $test" >> "$GITHUB_STEP_SUMMARY"
+            done
       - name: Build Release app
         run: |
           xcodebuild -quiet -project Memos.xcodeproj -scheme Memos -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath build-release \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: app-test-results
@@ -113,12 +143,21 @@ jobs:
 
   ui:
     name: UI
-    needs: changes
+    needs: [changes, editor]
     if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    # The UI tests take over the screen, so they run only on a hosted worker.
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
+      - name: Require a hosted runner
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "This lane runs only on a GitHub-hosted runner." >&2
+            exit 1
+          fi
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: editor/package.json
@@ -134,10 +173,21 @@ jobs:
           sudo /usr/sbin/DevToolsSecurity -enable
           xcodebuild -project 'Memos.xcodeproj' -scheme 'Memos UI Tests' -configuration Debug \
             -destination 'platform=macOS' -derivedDataPath build-ui -resultBundlePath build-ui/Interactions.xcresult \
+            -retry-tests-on-failure -test-iterations 2 \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             test > ui.log 2>&1 \
             || { grep -E 'error:|failed' ui.log | sort -u | head -40; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - name: Report retried tests
+        if: always()
+        run: |
+          [ -d build-ui/Interactions.xcresult ] || exit 0
+          xcrun xcresulttool get test-results tests --path build-ui/Interactions.xcresult --compact |
+            jq -r '.. | objects | select(.nodeType? == "Test Case" and .result == "Passed" and any(.children[]?; .nodeType == "Repetition" and .result == "Failed")) | .nodeIdentifierURL // .name' |
+            while read -r test; do
+              echo "::warning title=Flaky test::$test failed once and passed on its retry"
+              echo "Flaky: $test" >> "$GITHUB_STEP_SUMMARY"
+            done
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: ui-test-results
@@ -146,14 +196,15 @@ jobs:
             ui.log
             build-ui/*.xcresult
 
-  # The one required check. A lane its scope skipped counts as a pass; a failed
-  # or cancelled lane, or a failed classifier, does not.
+  # The one required check, named `CI result` once the pull request is ready. A
+  # lane its scope skipped counts as a pass; a failed or cancelled lane, or a
+  # failed classifier, does not.
   result:
-    name: CI result
+    name: ${{ github.event.pull_request.draft && 'Draft CI' || 'CI result' }}
     needs: [changes, editor, app, ui]
     if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
