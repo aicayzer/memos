@@ -54,7 +54,7 @@ Pull requests run `.github/workflows/ci.yml` on GitHub-hosted workers; a public 
 
 A new push cancels the running checks of its pull request. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. Logs and result bundles upload only on failure and expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
 
-A test that fails once is retried once in `App` and `UI` (`-retry-tests-on-failure -test-iterations 2`). The run shows a `Flaky test` warning and a line in its summary for each test that passed only on the retry, and a test that fails twice fails the run. A flaky test needs an issue and a fix at its cause.
+CI never retries a test: a test that fails fails the run. A flaky test gets an issue and a fix at its cause, such as a wait for a readiness signal, never a retry or a longer timeout.
 
 ### Run times
 
