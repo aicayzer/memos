@@ -283,7 +283,7 @@ struct StorageSettingsView: View {
         }
         let changes = count == 1 ? "1 change hasn't" : "\(count) changes haven't"
         let them = count == 1 ? "it" : "them"
-        return "\(changes) reached Marfa. Your memos on this Mac already have \(them), including any memo Marfa didn't accept, but Marfa won't get \(them) once you sign out."
+        return "\(changes) reached Marfa. Your memos on this Mac already have the newest text of every memo, including any memo or change Marfa didn't accept, but Marfa won't get \(them) once you sign out."
     }
 
     @ViewBuilder
