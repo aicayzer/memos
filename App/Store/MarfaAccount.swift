@@ -49,11 +49,16 @@ enum MarfaAccount {
 
     /// `MARFA_API_URL` and `MARFA_API_KEY` stand in for a sign-in and keep the keychain out of the run.
     /// The test host reads no sign-in at all.
-    static let connect: LibraryStore.Connector = { place in
-        if let server = try Server.fromEnvironment() { return server }
-        guard !AppDelegate.isTestHost, let url = URL(string: place.server),
-              let credential = try credential(server: url, type: place.type) else { return nil }
-        return try? Server(url: url, credential: credential)
+    static let connect = connector(keychain: AppDelegate.isTestHost ? nil : .system)
+
+    /// Reads the sign-in from `keychain`, or reads none when it is nil.
+    static func connector(keychain: Keychain?, environment: [String: String] = ProcessInfo.processInfo.environment) -> LibraryStore.Connector {
+        { place in
+            if let server = try Server.fromEnvironment(environment) { return server }
+            guard let keychain, let url = URL(string: place.server),
+                  let credential = try credential(server: url, type: place.type, keychain: keychain) else { return nil }
+            return try? Server(url: url, credential: credential)
+        }
     }
 
     /// Whether a sign-in can be used without asking the person, from the environment or the keychain.

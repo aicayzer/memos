@@ -25,8 +25,10 @@ enum MarfaFixture {
     static let changed = "2026-11-01T10:00:00.000Z"
 
     static func item(_ body: String, id: UUID = .v7(), type: String = MarfaPlace.defaultType, tier: Tier = .library,
-                     state: ItemState = .active, tags: [String] = []) -> Item {
-        Item(id: id.marfaID, type: type, properties: ["body": .string(body)], state: state, tier: tier,
+                     state: ItemState = .active, tags: [String] = [], title: String? = nil) -> Item {
+        var properties: JSONObject = ["body": .string(body)]
+        if let title { properties["title"] = .string(title) }
+        return Item(id: id.marfaID, type: type, properties: properties, state: state, tier: tier,
              version: 1, schemaVersion: 1, source: "device", sourceId: nil, occurredAt: changed, createdAt: changed,
              updatedAt: changed, tags: tags)
     }
@@ -232,7 +234,6 @@ final class Flag: Sendable {
     @Test func aMemoMarfaHoldsKeepsWhicheverVersionChangedLast() async throws {
         let older = try MarfaFixture.date("2026-10-01T10:00:00Z")
         let newer = try MarfaFixture.date("2026-12-01T10:00:00Z")
-        let left = try MarfaFixture.date("2026-10-02T10:00:00Z")
         let items = (0..<8).map { MarfaFixture.item("Edited in Marfa \($0)\n") }
         let ids = try items.map { try #require(UUID(uuidString: $0.id)) }
         let feed = MarfaFixture.item("In the feed\n", tier: .feed)
@@ -243,28 +244,28 @@ final class Flag: Sendable {
         }
 
         // Untouched on this Mac since the memos left Marfa: Marfa's text stays and nothing is added.
-        #expect(try await store.bring(mac(0, "As it left Marfa\n", at: older), base: "As it left Marfa\n", leftMarfa: nil) == .keptMarfa)
+        #expect(try await store.bring(mac(0, "As it left Marfa\n", at: older), base: "As it left Marfa\n", changedHere: nil) == .keptMarfa)
         // The same text, and a favorite Marfa doesn't have: Marfa's version wins, favorite included.
-        #expect(try await store.bring(mac(1, "Edited in Marfa 1\n", favorite: true, at: older), base: nil, leftMarfa: nil) == .keptMarfa)
+        #expect(try await store.bring(mac(1, "Edited in Marfa 1\n", favorite: true, at: older), base: nil, changedHere: nil) == .keptMarfa)
         // Changed on both: Marfa's version stays and this Mac's text becomes a separate memo.
         guard case .keptBoth(let apart)? = try? await store.bring(mac(2, "Edited on this Mac\n", favorite: true, at: older),
-                                                                 base: "As it left Marfa\n", leftMarfa: nil) else {
+                                                                 base: "As it left Marfa\n", changedHere: nil) else {
             Issue.record("both changed, but the memo wasn't kept apart")
             return
         }
         // With no record of what Marfa had, a different text counts as changed on this Mac.
-        guard case .keptBoth? = try? await store.bring(mac(3, "Unknown base\n", at: older), base: nil, leftMarfa: nil) else {
+        guard case .keptBoth? = try? await store.bring(mac(3, "Unknown base\n", at: older), base: nil, changedHere: nil) else {
             Issue.record("a different text with no base wasn't kept apart")
             return
         }
         // Changed on this Mac after Marfa: this Mac's text and favorite go to Marfa as an edit.
-        #expect(try await store.bring(mac(4, "# Edited later on this Mac\n", favorite: true, at: newer), base: nil, leftMarfa: nil) == .updated)
-        #expect(try await store.bring(mac(5, "Edited in Marfa 5\n", at: newer), base: nil, leftMarfa: nil) == .updated)
-        // With no base but the time the memos left Marfa: unchanged here since then keeps Marfa's text alone,
-        // and changed here since then keeps both.
-        #expect(try await store.bring(mac(6, "As it left Marfa\n", at: older), base: nil, leftMarfa: left) == .keptMarfa)
-        guard case .keptBoth? = try? await store.bring(mac(7, "Changed after leaving\n", at: left.addingTimeInterval(86_400)),
-                                                       base: nil, leftMarfa: left) else {
+        #expect(try await store.bring(mac(4, "# Edited later on this Mac\n", favorite: true, at: newer), base: nil, changedHere: nil) == .updated)
+        // The same text, changed later here: nothing to send.
+        #expect(try await store.bring(mac(5, "Edited in Marfa 5\n", at: newer), base: nil, changedHere: nil) == .keptMarfa)
+        // With no base but known not to have changed here since the memos left Marfa: Marfa's text stays alone.
+        // Changed here since then: both are kept.
+        #expect(try await store.bring(mac(6, "As it left Marfa\n", at: older), base: nil, changedHere: false) == .keptMarfa)
+        guard case .keptBoth? = try? await store.bring(mac(7, "Changed after leaving\n", at: older), base: nil, changedHere: true) else {
             Issue.record("a memo changed after leaving Marfa wasn't kept apart")
             return
         }
@@ -285,6 +286,67 @@ final class Flag: Sendable {
         #expect(edits == [ids[4].marfaID])
     }
 
+    /// With the body Marfa had when the memos left, each side's change is judged by its text, never by its time:
+    /// a file's time can move without its text changing, and Marfa's time is when it took a write.
+    @Test func aBaseDecidesByTextWhateverTheTimes() async throws {
+        let older = try MarfaFixture.date("2026-10-01T10:00:00Z")
+        let newer = try MarfaFixture.date("2026-12-01T10:00:00Z")
+        let bodies = ["B\n", "B\n", "A\n", "A\n", "B\n"]
+        let items = bodies.map { MarfaFixture.item($0) }
+        let ids = try items.map { try #require(UUID(uuidString: $0.id)) }
+        let (store, fake, cache) = try await MarfaFixture.store(items: items)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        func mac(_ index: Int, _ body: String, favorite: Bool = false, at updated: Date) -> Memo {
+            Memo(id: ids[index], markdown: body, favorite: favorite, createdAt: older, updatedAt: updated)
+        }
+
+        // Both changed, and this Mac's later: Marfa's stays and this Mac's text is a memo of its own.
+        guard case .keptBoth(let apart)? = try? await store.bring(mac(0, "A2\n", at: newer), base: "A\n", changedHere: nil) else {
+            Issue.record("both changed, but the memo wasn't kept apart")
+            return
+        }
+        // Only Marfa changed, and this Mac's time moved on: Marfa's stays and nothing is sent.
+        #expect(try await store.bring(mac(1, "A\n", favorite: true, at: newer), base: "A\n", changedHere: nil) == .keptMarfa)
+        // Only this Mac changed, though Marfa's time is later: this Mac's text goes to Marfa.
+        #expect(try await store.bring(mac(2, "A, edited here\n", at: older), base: "A\n", changedHere: nil) == .updated)
+        // Neither changed, and this Mac's time moved on, as a Markdown file's does when it is touched: nothing is sent.
+        #expect(try await store.bring(mac(3, "A\n", favorite: true, at: newer), base: "A\n", changedHere: nil) == .keptMarfa)
+        // Both changed to the same text: nothing to keep apart, and nothing to send.
+        #expect(try await store.bring(mac(4, "B\n", at: newer), base: "A\n", changedHere: nil) == .keptMarfa)
+
+        let memos = try await store.list(matching: nil)
+        #expect(memos.first { $0.id == ids[0] }?.markdown == "B\n")
+        #expect(memos.first { $0.id == apart }?.markdown == "A2\n")
+        #expect(memos.first { $0.id == ids[1] }.map { [$0.markdown, "\($0.favorite)"] } == ["B\n", "false"])
+        #expect(memos.first { $0.id == ids[2] }?.markdown == "A, edited here\n")
+        #expect(memos.first { $0.id == ids[3] }.map { [$0.markdown, "\($0.favorite)"] } == ["A\n", "false"])
+        #expect(memos.count == items.count + 1)
+        let writes = try await fake.copy.queue.all()
+        #expect(writes.filter { $0.kind == .updateItem }.compactMap(\.itemId) == [ids[2].marfaID])
+        #expect(!writes.contains { [ids[0], ids[1], ids[3], ids[4]].map(\.marfaID).contains($0.itemId ?? "") })
+    }
+
+    /// Memos keeps the title it wrote in step with the body, and leaves alone one another app set.
+    @Test func aTitleSetByAnotherAppIsLeftAlone() async throws {
+        let chosen = MarfaFixture.item("First line\n\nMore\n", title: "Chosen in another app")
+        let ours = MarfaFixture.item("First line\n\nMore\n", title: "First line")
+        let untitled = MarfaFixture.item("First line\n\nMore\n")
+        let brought = MarfaFixture.item("First line\n\nMore\n", title: "Also chosen elsewhere")
+        let ids = try [chosen, ours, untitled, brought].map { try #require(UUID(uuidString: $0.id)) }
+        let (store, fake, cache) = try await MarfaFixture.store(items: [chosen, ours, untitled, brought])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        for id in ids.dropLast() { _ = try await store.update(id, markdown: "Renamed\n\nMore\n") }
+        let mac = Memo(id: ids[3], markdown: "Renamed\n\nMore\n", favorite: false, createdAt: .now, updatedAt: .now.addingTimeInterval(86_400))
+        #expect(try await store.bring(mac, base: nil, changedHere: nil) == .updated)
+
+        func title(_ id: UUID) async throws -> String? { try await fake.copy.items.get(id.marfaID)?.properties["title"]?.string }
+        #expect(try await title(ids[0]) == "Chosen in another app")
+        #expect(try await title(ids[1]) == "Renamed")
+        #expect(try await title(ids[2]) == "Renamed")
+        #expect(try await title(ids[3]) == "Also chosen elsewhere")
+        for id in ids { #expect(try await fake.copy.items.get(id.marfaID)?.properties["body"]?.string == "Renamed\n\nMore\n") }
+    }
+
     @Test func aMemoMarfaDoesNotHoldAsThisPlacesMemoGetsANewID() async throws {
         let feed = MarfaFixture.item("In the feed\n", tier: .feed)
         let archived = MarfaFixture.item("Archived\n", state: .archived)
@@ -293,7 +355,7 @@ final class Flag: Sendable {
         let created = try MarfaFixture.date("2026-09-01T10:00:00.123Z")
         for id in try [feed.id, archived.id].map({ try #require(UUID(uuidString: $0)) }) + [UUID.v7(), UUID()] {
             let memo = Memo(id: id, markdown: "From this Mac\n", favorite: true, createdAt: created, updatedAt: .now)
-            guard case .created(let new)? = try? await store.bring(memo, base: nil, leftMarfa: nil) else {
+            guard case .created(let new)? = try? await store.bring(memo, base: nil, changedHere: nil) else {
                 Issue.record("\(id) wasn't created under a new ID")
                 continue
             }
@@ -441,7 +503,7 @@ final class Flag: Sendable {
         _ = try await store.update(memo.id, markdown: "Image added back\n\n![](\(image.path))\n")
         let brought = try await store.bring(Memo(id: memo.id, markdown: "Brought again\n\n![](\(image.path))\n", favorite: false,
                                                  createdAt: memo.createdAt, updatedAt: .now.addingTimeInterval(60)),
-                                            base: nil, leftMarfa: nil)
+                                            base: nil, changedHere: nil)
         let files = try await store.copy.items.list(ListFilters(types: [MarfaPlace.imageType])).rows
         let edges = try await store.copy.edges.to(memo.id.marfaID).filter { $0.edgeType == "attached-to" }
         let references = try await store.copy.edges.from(memo.id.marfaID).filter { $0.edgeType == "references" }

@@ -147,6 +147,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         MarfaStatus(connection: connectionStatus, unsent: unsent, problem: problem)
     }
 
+    /// Shows a problem found outside the copy, such as a sign-in that couldn't be read.
+    func report(_ problem: String) {
+        self.problem = problem
+        notify()
+    }
+
     private var connectionStatus: MarfaStatus.Connection {
         if !hasServer || keyRefused { return .needsSignIn }
         switch connection {
@@ -303,35 +309,37 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         ["body": .string(markdown), "title": .string(Memo.title(for: markdown))]
     }
 
+    /// A new body for `item`. The title follows it only while it is the one Memos would write for the body
+    /// before, or there is none, so a title another app or the person chose stays.
+    private static func edit(_ markdown: String, of item: Item) -> JSONObject {
+        let title = item.properties["title"]?.string ?? ""
+        guard title.isEmpty || title == Memo.title(for: item.properties["body"]?.string ?? "") else { return ["body": .string(markdown)] }
+        return properties(markdown)
+    }
+
     func update(_ id: Memo.ID, markdown: String) async throws -> Memo {
         try await update(id, markdown: markdown, expecting: observed[id])
     }
 
     func update(_ id: Memo.ID, markdown: String, expecting baseline: String?) async throws -> Memo {
         try writable()
-        var attempts = 0
-        while true {
-            guard let item = try await held(id), let current = memo(of: item) else { throw MemoStoreError.missing(id) }
-            // A change from elsewhere arrived since the editor read the memo: Marfa keeps that one, and the
-            // caller keeps this edit as a memo of its own.
-            if let baseline, current.markdown != baseline, current.markdown != markdown { throw StorageError.conflict(nil) }
-            if current.markdown == markdown {
-                observed[id] = markdown
-                return current
-            }
-            do {
-                _ = try await copy.items.update(id.marfaID, Edit(properties: Self.properties(markdown), baseVersion: item.version))
-            } catch MarfaError.versionConflict where attempts < 2 {
-                // The follow moved the row between the read and the write; read it again.
-                attempts += 1
-                continue
-            }
-            let added = ImageReference.references(in: markdown).subtracting(ImageReference.references(in: current.markdown))
-            try await attach(added, to: id)
-            observed[id] = markdown
-            requestDrain()
-            return try await reread(id)
+        // The caller keeps the text as a memo of its own on either error, as the rule's keepApart says.
+        guard let item = try await held(id), let current = memo(of: item) else { throw MemoStoreError.missing(id) }
+        switch TextRule.decide(here: markdown, there: current.markdown, base: baseline.map(TextRule.Base.text) ?? .times(thereIsNewer: false, changedHere: nil)) {
+        case .keepApart: throw StorageError.conflict(nil)
+        case .nothing:
+            if current.markdown == markdown { observed[id] = markdown }
+            return current
+        case .write: break
         }
+        // A drain or the follow may move the row on before this lands; the edit goes on the version read, and Marfa
+        // keeps both texts if its own changed since.
+        _ = try await copy.items.updateAsRead(id.marfaID, Edit(properties: Self.edit(markdown, of: item), baseVersion: item.version))
+        let added = ImageReference.references(in: markdown).subtracting(ImageReference.references(in: current.markdown))
+        try await attach(added, to: id)
+        observed[id] = markdown
+        requestDrain()
+        return try await reread(id)
     }
 
     func setFavorite(_ id: Memo.ID, _ favorite: Bool) async throws -> Memo {
@@ -426,8 +434,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             case .conflicted?:
                 problems.append("This memo changed in Marfa while you were editing it. Marfa kept both versions, and your edit is in a separate memo.")
             case .refused(let refusal)?:
-                // An edit of a deleted memo is told once, when it is kept.
-                if verdict.kind != .updateItem || !Self.isGone(refusal) { problems.append(Self.words(for: refusal)) }
+                // A refused edit is told once, when its text is kept.
+                if verdict.kind != .updateItem { problems.append(Self.words(for: refusal)) }
             case .blocked(_, let refusal)?:
                 problems.append(refusal.map(Self.words) ?? "Marfa is holding back a change until it can take it.")
             case .dead?:
@@ -447,10 +455,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         refusal.trashed || refusal.code == "not_found" || refusal.reason == "not_found"
     }
 
-    /// Text Marfa refused because the memo was deleted there.
+    /// The text of an edit Marfa refused, which the copy no longer shows. Marfa doesn't hold it, so under the rule
+    /// it becomes a memo of its own. A conflicted edit needs nothing: Marfa kept it as a conflicted copy.
     private func lostBody(_ write: QueuedWrite) -> String? {
-        guard write.kind == .updateItem, case .refused(let refusal)? = write.verdict, Self.isGone(refusal) else { return nil }
-        return write.body["properties"]?.object?["body"]?.string
+        guard write.kind == .updateItem, case .refused? = write.verdict, let body = write.body["properties"]?.object?["body"]?.string,
+              TextRule.decide(here: body, there: nil, base: .times(thereIsNewer: true, changedHere: true)) == .keepApart else { return nil }
+        return body
     }
 
     /// Keeps each memo's lost text as one new memo, its newest only, and lets go of the answered writes it read.
@@ -458,6 +468,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private func keepLostEdits() async -> [String] {
         guard !closed, let writes = try? await copy.queue.all() else { return [] }
         var lost: [(item: String, writes: [(write: QueuedWrite, body: String)])] = []
+        var refusals: [String: Refusal] = [:]
+        for write in writes {
+            if let item = write.itemId, lostBody(write) != nil, case .refused(let refusal)? = write.verdict { refusals[item] = refusal }
+        }
         for write in writes {
             guard let item = write.itemId, let body = lostBody(write) else { continue }
             if let index = lost.firstIndex(where: { $0.item == item }) { lost[index].writes.append((write, body)) }
@@ -472,14 +486,21 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 let memo = try await insert(newest)
                 for (write, _) in group { _ = try? await copy.queue.discard(write.id) }
                 if let old = UUID(uuidString: item) { recreated[old] = memo.id }
-                problems.append("“\(memo.title)” was deleted in Marfa, so your changes were saved as a new memo.")
+                problems.append("\(Self.cause(refusals[item], title: memo.title)), so your changes were saved as a new memo.")
             } catch {
-                problems.append("“\(Memo.title(for: newest))” was deleted in Marfa, and your changes couldn't be saved: \(error.localizedDescription)")
+                problems.append("\(Self.cause(refusals[item], title: Memo.title(for: newest))), and your changes couldn't be saved: \(error.localizedDescription)")
             }
         }
         // A drain since the read, such as the follow's own, leaves its answers for the next read.
         _ = try? await copy.queue.forgetAnswered(ids: writes.map(\.id))
         return problems
+    }
+
+    private static func cause(_ refusal: Refusal?, title: String) -> String {
+        guard let refusal, !isGone(refusal) else { return "“\(title)” was deleted in Marfa" }
+        let message = refusal.message?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) ?? ""
+        if !message.isEmpty { return "Marfa didn't accept a change to “\(title)”: \(message)" }
+        return "Marfa didn't accept a change to “\(title)” (\(refusal.reason.replacingOccurrences(of: "_", with: " ")))"
     }
 
     private static func words(for refusal: Refusal) -> String {
@@ -504,29 +525,31 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case created(Memo.ID)
         /// Marfa holds the memo, which now carries this Mac's body and favorite.
         case updated
-        /// Marfa changed the memo after this Mac did, and this Mac's text was the same or older, so Marfa's stays.
+        /// Marfa's version stays and nothing is sent.
         case keptMarfa
         /// Both changed it: Marfa's version stays, and this Mac's text is a new memo under this ID.
         case keptBoth(Memo.ID)
     }
 
-    /// Brings a memo from this Mac in. A memo the filled copy holds is reconciled with it: the later change wins,
-    /// and when Marfa's wins over a body this Mac changed, this Mac's text becomes a new memo. Whether this Mac
-    /// changed it comes from `base`, the body Marfa had when the memos last left it, or else from `leftMarfa`, when
-    /// they left; with neither, a different body counts as changed. Every other memo is created under a new ID, so
-    /// no create ever names an ID Marfa may hold out of the copy's sight. Nothing is sent until the conversion is
-    /// committed.
-    func bring(_ memo: Memo, base: String?, leftMarfa: Date?) async throws -> Brought {
+    /// Brings a memo from this Mac in. A memo the filled copy holds is reconciled with it by `TextRule`, against
+    /// `base`, the body Marfa had when the memos last left it, or else by when each side changed, with
+    /// `changedHere` saying whether this Mac changed it since, when that is known. Every other memo is created under
+    /// a new ID, so no create ever names an ID Marfa may hold out of the copy's sight. Nothing is sent until the
+    /// conversion is committed.
+    func bring(_ memo: Memo, base: String?, changedHere: Bool?) async throws -> Brought {
         guard memo.id.isVersion7, let item = try await held(memo.id), let current = self.memo(of: item) else {
             return .created(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt))
         }
-        if current.updatedAt > MemoFile.canonicalDate(memo.updatedAt) {
-            let unchangedHere = base.map { $0 == memo.markdown } ?? leftMarfa.map { memo.updatedAt <= $0 } ?? false
-            guard current.markdown != memo.markdown, !unchangedHere else { return .keptMarfa }
+        let thereIsNewer = current.updatedAt > MemoFile.canonicalDate(memo.updatedAt)
+        let base = base.map(TextRule.Base.text) ?? .times(thereIsNewer: thereIsNewer, changedHere: changedHere)
+        switch TextRule.decide(here: memo.markdown, there: current.markdown, base: base) {
+        case .keepApart:
             return .keptBoth(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt))
-        }
-        if current.markdown != memo.markdown {
-            _ = try await copy.items.update(memo.id.marfaID, Edit(properties: Self.properties(memo.markdown), baseVersion: item.version))
+        case .nothing:
+            // With no common text known, a favorite changed later here still goes, as it would with the text.
+            guard case .times = base, !thereIsNewer, memo.favorite != current.favorite else { return .keptMarfa }
+        case .write:
+            _ = try await copy.items.update(memo.id.marfaID, Edit(properties: Self.edit(memo.markdown, of: item), baseVersion: item.version))
         }
         if memo.favorite, !current.favorite { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: memo.id.marfaID) }
         if !memo.favorite, current.favorite { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: memo.id.marfaID) }

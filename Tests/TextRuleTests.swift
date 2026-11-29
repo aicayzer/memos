@@ -1,0 +1,312 @@
+import Foundation
+import Marfa
+import MarfaTesting
+import Synchronization
+import Testing
+@testable import Memos
+
+@Suite struct TextRuleTests {
+    @Test func theRuleDecidesEveryCaseOnce() {
+        typealias Case = (here: String, there: String?, base: TextRule.Base, outcome: TextRule.Outcome)
+        let cases: [Case] = [
+            ("A", "A", .text("O"), .nothing),
+            ("A", nil, .text("A"), .keepApart),
+            ("O", "B", .text("O"), .nothing),
+            ("A", "O", .text("O"), .write),
+            ("A", "B", .text("O"), .keepApart),
+            ("A", "B", .times(thereIsNewer: false, changedHere: nil), .write),
+            ("A", "B", .times(thereIsNewer: false, changedHere: false), .write),
+            ("A", "B", .times(thereIsNewer: true, changedHere: nil), .keepApart),
+            ("A", "B", .times(thereIsNewer: true, changedHere: true), .keepApart),
+            ("A", "B", .times(thereIsNewer: true, changedHere: false), .nothing),
+        ]
+        for (here, there, base, outcome) in cases {
+            #expect(TextRule.decide(here: here, there: there, base: base) == outcome, "\(here) over \(there ?? "nothing") from \(base)")
+        }
+    }
+}
+
+/// A small, seeded generator, so a failing sequence can be run again from its seed.
+struct SeededRandom: RandomNumberGenerator {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+/// Marfa as the drain meets it: which memos it deleted, which edits it refuses or meets with a change of its own,
+/// and whether it can be reached. It keeps each conflicted copy's text, as Marfa keeps the copy.
+final class MarfaServerDouble: Sendable {
+    private struct State {
+        var online = true
+        var gone: Set<String> = []
+        var refusing: Set<String> = []
+        var changedThere: Set<String> = []
+        var conflictedCopies: [String] = []
+    }
+
+    private let state = Mutex(State())
+
+    func set(online: Bool) { state.withLock { $0.online = online } }
+    func delete(_ id: Memo.ID) { _ = state.withLock { $0.gone.insert(id.marfaID) } }
+    func refuse(_ id: Memo.ID, _ refusing: Bool) {
+        state.withLock { if refusing { $0.refusing.insert(id.marfaID) } else { $0.refusing.remove(id.marfaID) } }
+    }
+    func change(_ id: Memo.ID) { _ = state.withLock { $0.changedThere.insert(id.marfaID) } }
+    func settle() { state.withLock { $0.changedThere.removeAll() } }
+    var conflictedCopies: [String] { state.withLock { $0.conflictedCopies } }
+
+    func verdict(_ write: QueuedWrite) -> Verdict? {
+        state.withLock { state in
+            guard state.online else { return nil }
+            guard write.kind == .updateItem, let id = write.itemId else { return .accepted }
+            if state.gone.contains(id) { return .refused(MarfaFixture.gone) }
+            if state.refusing.contains(id) {
+                return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The body is not allowed.", trashed: false))
+            }
+            if state.changedThere.remove(id) != nil, let body = write.body["properties"]?.object?["body"]?.string {
+                state.conflictedCopies.append(body)
+                return .conflicted(siblingId: UUID.v7().marfaID, fields: ["body"])
+            }
+            return .accepted
+        }
+    }
+}
+
+/// Replays generated sequences of events and checks that every text the person typed survives: in a memo of the
+/// active library, in a memo Marfa holds, or among the unsent writes shown and given up at a sign-out without
+/// copying. Each sequence comes from a seed, printed with the steps when the check fails.
+@Suite struct TextInterleavingTests {
+    /// Edits, creates and deletes, the editor's conflict answer, an App Intent appending, drains with every verdict
+    /// (accepted, conflicted, refused, deleted in Marfa, unanswered while offline), and the freeze a move out reads
+    /// under, all against one store over a fake copy.
+    ///
+    /// The fake copy does not follow a server: a memo Marfa deleted or changed stays in the copy as it was, and a
+    /// conflicted edit stays applied there while the double keeps the conflicted copy's text.
+    @Test(arguments: [UInt64(1), 2, 3, 4, 5, 6, 7, 8])
+    func everyTypedTextSurvivesTheDrain(seed: UInt64) async throws {
+        var random = SeededRandom(seed: seed)
+        let server = MarfaServerDouble()
+        let seeded = (0..<4).map { MarfaFixture.item("Marfa \($0)") }
+        let (store, fake, cache) = try await MarfaFixture.store(items: seeded)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { server.verdict($0) }
+        var required: Set<String> = []
+        var reads: [Memo.ID: String] = [:]
+        var steps: [String] = []
+        var count = 0
+        func typed() -> String {
+            count += 1
+            return "typed \(count)."
+        }
+        /// What the app does with a save: the text stays in place, or becomes a memo of its own.
+        func save(_ id: Memo.ID, _ text: String, expecting baseline: String?) async throws {
+            do {
+                let saved = try await store.update(id, markdown: text, expecting: baseline)
+                guard saved.markdown == text else { return }
+                if let baseline { required.remove(baseline) }
+                required.insert(text)
+            } catch StorageError.conflict, MemoStoreError.missing {
+                _ = try await store.create(markdown: text)
+                required.insert(text)
+            }
+        }
+
+        for _ in 0..<300 {
+            let memos = try await store.list(matching: nil)
+            let memo = memos.randomElement(using: &random)
+            switch Int.random(in: 0..<14, using: &random) {
+            case 0, 1:
+                guard let memo else { continue }
+                let text = typed()
+                steps.append("type \(text) in \(memo.id)")
+                reads[memo.id] = memo.markdown
+                try await save(memo.id, text, expecting: memo.markdown)
+            case 2:
+                guard let memo, let stale = reads[memo.id] else { continue }
+                let text = typed()
+                steps.append("type \(text) in \(memo.id) over an old read")
+                try await save(memo.id, text, expecting: stale)
+            case 3:
+                guard let memo else { continue }
+                let text = memo.markdown + " +\(count)."
+                count += 1
+                steps.append("append to \(memo.id)")
+                try await save(memo.id, text, expecting: memo.markdown)
+            case 4:
+                let text = typed()
+                steps.append("create \(text)")
+                _ = try await store.create(markdown: text)
+                required.insert(text)
+            case 5:
+                guard let memo else { continue }
+                steps.append("delete \(memo.id)")
+                try await store.delete(memo.id)
+                required.remove(memo.markdown)
+            case 6:
+                guard let memo else { continue }
+                steps.append("Marfa deletes \(memo.id)")
+                server.delete(memo.id)
+            case 7:
+                guard let memo else { continue }
+                let refusing = Bool.random(using: &random)
+                steps.append("Marfa \(refusing ? "refuses" : "takes") edits of \(memo.id)")
+                server.refuse(memo.id, refusing)
+            case 8:
+                guard let memo else { continue }
+                steps.append("Marfa changes \(memo.id)")
+                server.change(memo.id)
+            case 9:
+                let online = Bool.random(using: &random)
+                steps.append(online ? "online" : "offline")
+                server.set(online: online)
+            case 10, 11:
+                steps.append("drain")
+                await store.requestDrain()
+                await store.drained()
+            case 12:
+                steps.append("freeze for a move out")
+                await store.freeze()
+                let lost = try await store.holdsLostText()
+                #expect(!lost, "a move out would leave text behind (seed \(seed))")
+                await store.thaw()
+            default:
+                steps.append("pause")
+                await Task.yield()
+            }
+        }
+        server.set(online: true)
+        server.settle()
+        for _ in 0..<5 {
+            await store.requestDrain()
+            await store.drained()
+        }
+        let held = Set(try await store.list(matching: nil).map(\.markdown)).union(server.conflictedCopies)
+        let missing = required.subtracting(held)
+        #expect(missing.isEmpty, "seed \(seed) lost \(missing.sorted()) after:\n\(steps.joined(separator: "\n"))")
+    }
+
+    /// Moves into Marfa and out to the app's own file or a Markdown folder, edits on this Mac in each mode, edits
+    /// and new notes in Marfa, file times bumped by another app, and both sign-outs, through real working copies
+    /// opened offline.
+    ///
+    /// Marfa is a double the fill seeds into each new copy. Nothing typed in Marfa reaches it, since an offline copy
+    /// sends nothing, so a retired copy always holds unsent writes and moving in always follows a sign-out: the base a
+    /// retired copy gives is not reached here, and Marfa never holds a change older than this Mac's.
+    @Test(arguments: [UInt64(11), 12, 13, 14])
+    func everyTypedTextSurvivesMovesAndSignOuts(seed: UInt64) async throws {
+        var random = SeededRandom(seed: seed)
+        let root = FileManager.default.temporaryDirectory.appending(path: "text-interleaving-\(UUID().uuidString)")
+        let folder = root.appending(path: "Markdown")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marfa = Mutex<[String: String]>([:])
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), settleTime: .zero, fill: { store in
+            for (id, body) in marfa.withLock({ $0 }) {
+                _ = try await store.copy.items.create(Draft(type: MarfaPlace.defaultType, properties: ["body": .string(body)],
+                                                            tags: MarfaPlace.defaultTags, tier: .library, id: id))
+            }
+        })
+        var required: Set<String> = []
+        var givenUp: Set<String> = []
+        var reads: [Memo.ID: String] = [:]
+        var steps: [String] = []
+        var count = 0
+        func text(_ prefix: String) -> String {
+            count += 1
+            return "\(prefix) \(count)."
+        }
+        func save(_ id: Memo.ID, _ text: String, expecting baseline: String?) async throws {
+            do {
+                let saved = try await store.update(id, markdown: text, expecting: baseline)
+                guard saved.markdown == text else { return }
+                if let baseline { required.remove(baseline) }
+                required.insert(text)
+            } catch StorageError.conflict, MemoStoreError.missing {
+                _ = try await store.create(markdown: text)
+                required.insert(text)
+            }
+        }
+
+        for _ in 0..<40 {
+            let status = try await store.status()
+            let memos = try await store.list(matching: nil)
+            let memo = memos.randomElement(using: &random)
+            switch Int.random(in: 0..<12, using: &random) {
+            case 0, 1:
+                guard let memo else { continue }
+                let typed = text("typed")
+                steps.append("type \(typed) in \(memo.id) (\(status.mode))")
+                reads[memo.id] = memo.markdown
+                try await save(memo.id, typed, expecting: memo.markdown)
+            case 2:
+                guard let memo, let stale = reads[memo.id] else { continue }
+                let typed = text("typed")
+                steps.append("type \(typed) in \(memo.id) over an old read (\(status.mode))")
+                try await save(memo.id, typed, expecting: stale)
+            case 3:
+                let typed = text("typed")
+                steps.append("create \(typed) (\(status.mode))")
+                _ = try await store.create(markdown: typed)
+                required.insert(typed)
+            case 4:
+                guard let memo else { continue }
+                steps.append("delete \(memo.id) (\(status.mode))")
+                try await store.delete(memo.id)
+                required.remove(memo.markdown)
+            case 5:
+                let body = text("Marfa")
+                if let id = marfa.withLock({ $0.keys.randomElement(using: &random) }), Bool.random(using: &random) {
+                    steps.append("Marfa changes \(id) to \(body)")
+                    marfa.withLock { $0[id] = body }
+                } else {
+                    steps.append("Marfa makes \(body)")
+                    marfa.withLock { $0[UUID.v7().marfaID] = body }
+                }
+            case 6:
+                guard status.mode != .marfa else { continue }
+                if let retired = try await store.retiredMarfaUnsent() {
+                    steps.append("sign out of the retired library")
+                    try await store.forgetRetiredMarfa(confirming: retired)
+                }
+                steps.append("move in")
+                _ = try await store.convertToMarfa(server: MarfaFixture.place().server)
+            case 7:
+                guard status.mode == .marfa else { continue }
+                let markdown = Bool.random(using: &random)
+                steps.append("move out to \(markdown ? "Markdown" : "the app's file")")
+                _ = try await store.convert(toMarkdown: markdown, parent: markdown ? folder : nil)
+            case 8:
+                guard status.mode == .marfa else { continue }
+                let unsent = try #require(try await store.marfaUnsent())
+                steps.append("sign out without copying, giving up \(unsent.writes.count) writes")
+                for typed in required where unsent.writes.contains(where: { $0.body.contains(typed) }) { givenUp.insert(typed) }
+                _ = try await store.leaveMarfa(confirming: unsent)
+            case 9:
+                guard status.mode == .markdown else { continue }
+                steps.append("another app bumps the file times")
+                let files = try FileManager.default.contentsOfDirectory(at: status.location, includingPropertiesForKeys: nil)
+                for file in files where file.pathExtension == "md" {
+                    try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(60)], ofItemAtPath: file.path)
+                }
+            case 10:
+                guard status.mode != .marfa else { continue }
+                let markdown = status.mode == .inside
+                steps.append("convert to \(markdown ? "Markdown" : "the app's file")")
+                _ = try await store.convert(toMarkdown: markdown, parent: markdown ? folder : nil)
+            default:
+                guard let retired = try await store.retiredMarfaUnsent() else { continue }
+                steps.append("sign out of the retired library")
+                try await store.forgetRetiredMarfa(confirming: retired)
+            }
+        }
+        let held = Set(try await store.list(matching: nil).map(\.markdown)).union(marfa.withLock { $0.values })
+        let missing = required.subtracting(held).subtracting(givenUp)
+        #expect(missing.isEmpty, "seed \(seed) lost \(missing.sorted()) after:\n\(steps.joined(separator: "\n"))")
+    }
+}

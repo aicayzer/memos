@@ -908,7 +908,8 @@ final class AppModel {
         do {
             let saved = try await store.update(id, markdown: markdown, expecting: savedMarkdown)
             diagnostics.record(.saved, operation: .save)
-            if current?.id == id { current?.updatedAt = saved.updatedAt; savedMarkdown = saved.markdown }
+            // A store that kept a newer text of its own leaves the baseline, so the next save can't write over it.
+            if current?.id == id, saved.markdown == markdown { current?.updatedAt = saved.updatedAt; savedMarkdown = markdown }
             return true
         } catch StorageError.conflict {
             do {
