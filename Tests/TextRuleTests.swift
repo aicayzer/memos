@@ -81,6 +81,7 @@ final class MarfaServerDouble: Sendable {
     private struct State {
         var online = true
         var gone: Set<String> = []
+        var neverCreated: Set<String> = []
         var refusing: Set<String> = []
         var holding: [String: Verdict] = [:]
         var refusingCreates = false
@@ -118,14 +119,22 @@ final class MarfaServerDouble: Sendable {
         state.withLock { state in
             guard state.online else { return nil }
             if write.kind == .createItem, state.refusingCreates {
+                if let id = write.itemId { state.neverCreated.insert(id) }
                 return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The memo is not allowed.", trashed: false))
             }
             let body = write.body["properties"]?.object?["body"]?.string
             guard write.kind == .updateItem, let id = write.itemId else {
-                if write.kind == .createItem, let id = write.itemId, let body { state.taken[id, default: []].append(body) }
+                if write.kind == .createItem, let id = write.itemId {
+                    state.neverCreated.remove(id)
+                    if let body { state.taken[id, default: []].append(body) }
+                }
                 return .accepted
             }
             if state.gone.contains(id) { return .refused(MarfaFixture.gone) }
+            // A create refused once leaves no item, so an edit that raced past the refusal finds none.
+            if state.neverCreated.contains(id) {
+                return .refused(Refusal(reason: "not_found", code: "item_not_found", message: "No such item.", trashed: false))
+            }
             if state.refusing.contains(id) {
                 return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The body is not allowed.", trashed: false))
             }
