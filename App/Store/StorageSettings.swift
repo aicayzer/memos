@@ -291,6 +291,9 @@ struct StorageSettingsView: View {
         LabeledContent("Server") { Text(place.server).textSelection(.enabled).lineLimit(1).truncationMode(.middle) }
         LabeledContent("Status") { Text(connectionText) }
         LabeledContent("Changes Not Sent") { Text("\(model.marfaStatus?.unsent ?? 0)") }
+        ForEach(model.marfaStatus?.stuckLines ?? [], id: \.self) { line in
+            Text(line).foregroundStyle(.secondary)
+        }
         if let problem = model.marfaStatus?.problem {
             Text(problem).foregroundStyle(.secondary).textSelection(.enabled)
         }

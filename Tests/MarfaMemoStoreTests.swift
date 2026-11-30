@@ -473,7 +473,159 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
-    /// A text waiting for the person to sign in again, or under a spent key, stays on its way: it is not kept apart.
+    /// An edit Marfa refused and a later edit it holds back are each kept as a memo of their own: the later edit may
+    /// have been typed over the text Marfa kept, so it doesn't replace the refused one.
+    @Test(.timeLimit(.minutes(1)))
+    func aRefusedEditAndAHeldOneAfterItAreBothKept() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Refused here\n")
+        _ = try await store.update(id, markdown: "Held here\n")
+        await store.drained()
+
+        fake.verdict = { write in
+            switch write.kind == .updateItem ? Self.body(of: write) : nil {
+            case "Refused here\n"?: .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The body is not allowed."))
+            case "Held here\n"?: .blocked(reason: .failingAlone)
+            default: .accepted
+            }
+        }
+        await store.requestDrain()
+        await store.drained()
+        await store.drained()
+        #expect(Set(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown)) == ["Refused here\n", "Held here\n"])
+        #expect(try await store.get(id)?.markdown == "Seeded\n")
+        let problem = await store.status().problem
+        #expect(problem == "Marfa didn't accept a change to “Refused here”: The body is not allowed, so your changes are in a new memo.")
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// A held edit goes from the queue as soon as a later edit follows it, since that edit was typed over it. The memo
+    /// shows the later edit until Marfa answers it, and nothing is told, since nothing was lost.
+    @Test(.timeLimit(.minutes(1)))
+    func aHeldEditGoesOnceALaterEditFollowsIt() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Held here\n")
+        _ = try await store.update(id, markdown: "Typed after\n")
+        await store.drained()
+
+        // The core holds the later edit for the pass its ahead write was held in; the fake leaves it unanswered.
+        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .blocked(reason: .failingAlone) : nil }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await !fake.copy.queue.all().contains { Self.body(of: $0) == "Held here\n" })
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+        #expect(await store.status().problem == nil)
+        #expect(await store.status().stuck.isEmpty)
+
+        fake.verdict = { _ in .accepted }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// A held edit the queue can't withdraw yet is told, even with a later edit typed over it. The fake copy can't
+    /// withdraw a dead write, which stands for a withdraw the core can't make offline or once Marfa's row moved.
+    @Test(.timeLimit(.minutes(1)))
+    func aHeldEditThatCantBeWithdrawnIsTold() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Held here\n")
+        _ = try await store.update(id, markdown: "Typed after\n")
+        await store.drained()
+
+        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .dead : nil }
+        await store.requestDrain()
+        await store.drained()
+        #expect(await store.status().problem == "A change couldn't be sent to Marfa and was given up.")
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+    }
+
+    /// A lost edit's new memo is queued before its images are attached, so an image that can't be attached leaves the
+    /// text saved, and the words say only what failed.
+    @Test(.timeLimit(.minutes(1)))
+    func aLostEditWhoseImageCantBeAttachedIsStillInANewMemo() async throws {
+        let png = MarfaFixture.png(9)
+        let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
+        let seeded = MarfaFixture.item("With an image\n\n![](\(path))\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        #expect(try await store.save(png).path == path)
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        // The fake copy attaches no file, so the new memo's image can't be attached.
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        let edited = "Edited\n\n![](\(path))\n"
+        _ = try await store.update(id, markdown: edited)
+        await store.drained()
+        await store.drained()
+        #expect(try await store.list(matching: nil).contains { $0.id != id && $0.markdown == edited })
+        let problem = try #require(await store.status().problem)
+        #expect(problem.hasPrefix("“Edited” was deleted in Marfa, so your changes are in a new memo. Its images couldn't be added to Marfa:"))
+        #expect(!problem.contains("couldn't be saved"))
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// A change that stays in the queue because Marfa refused it, holds it back for a reason only a release clears, or
+    /// waits for the person to sign in again is counted by why, with the changes waiting behind it, and said in words.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["2 changes can't be sent: Marfa didn't accept them."]),
+        (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes can't be sent: Marfa is holding them back."]),
+        // The edit behind a dead create is refused unsent, and kept as a memo of its own.
+        (.dead, [.heldBack: 1], ["1 change can't be sent: Marfa is holding it back."]),
+        (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes wait for you to sign in again."]),
+        (.blocked(reason: .keySpent), [:], []),
+    ])
+    func changesThatCantBeSentAreCountedByWhy(create: Verdict, stuck: [MarfaStatus.Stuck: Int], lines: [String]) async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in nil }
+        let memo = try await store.create(markdown: "Not sent\n")
+        _ = try await store.update(memo.id, markdown: "Not sent, edited\n")
+        await store.drained()
+        #expect(await store.status().stuck.isEmpty)
+
+        fake.verdict = { write in write.kind == .createItem && Self.body(of: write) == "Not sent\n" ? create : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        await store.drained()
+        let status = await store.status()
+        #expect(status.stuck == stuck)
+        #expect(status.stuckLines == lines)
+    }
+
+    @Test func eachReasonChangesCantBeSentIsSaidInWords() {
+        func lines(_ stuck: [MarfaStatus.Stuck: Int]) -> [String] {
+            MarfaStatus(connection: .following, unsent: 0, problem: nil, stuck: stuck).stuckLines
+        }
+        #expect(lines([:]).isEmpty)
+        #expect(lines([.refused: 1]) == ["1 change can't be sent: Marfa didn't accept it."])
+        #expect(lines([.refused: 2]) == ["2 changes can't be sent: Marfa didn't accept them."])
+        #expect(lines([.heldBack: 1]) == ["1 change can't be sent: Marfa is holding it back."])
+        #expect(lines([.heldBack: 3]) == ["3 changes can't be sent: Marfa is holding them back."])
+        #expect(lines([.signIn: 1]) == ["1 change waits for you to sign in again."])
+        #expect(lines([.signIn: 2]) == ["2 changes wait for you to sign in again."])
+        #expect(lines([.signIn: 1, .refused: 2, .heldBack: 0])
+            == ["2 changes can't be sent: Marfa didn't accept them.", "1 change waits for you to sign in again."])
+    }
+
+    private static func body(of write: QueuedWrite) -> String? { write.body["properties"]?.object?["body"]?.string }
+
+    /// A text waiting for the person to sign in again, or under a spent key, stays the memo's text: it is not kept apart.
     @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.credentialRefused, .keySpent])
     func anEditWaitingOnTheKeyStaysTheMemosText(reason: BlockedReason) async throws {
         let seeded = MarfaFixture.item("Seeded\n")

@@ -32,7 +32,8 @@ enum TextRule {
 
     /// What there answered to a text queued for it.
     enum Answer: Equatable, Sendable {
-        /// Not answered yet, or waiting on something that clears by itself: the text is still on its way.
+        /// Not answered yet, or held until the person signs in again or a fresh key releases it: there may still
+        /// take the text, so it stays the memo's.
         case unanswered
         /// There holds the text: as the memo's, merged into it, or as a conflicted copy beside it.
         case taken
@@ -55,19 +56,21 @@ enum TextRule {
         /// The newest text queued, answered or not, unless there took it. While there holds none of the memo, such
         /// as when it refused the memo's create, this is the memo's text.
         var newest: Queued?
-        /// The edit there doesn't hold and won't: the newest edit, when there holds it back, or else the newest edit
-        /// there refused. Under the rule it becomes a memo of its own. An edit queued after a refused one doesn't
-        /// replace it, even one there took: that edit may have been typed over the text there kept, which is not this
-        /// one. One queued after a held edit does, since here still showed the held text when it was typed.
-        var lost: String?
+        /// The edits there doesn't hold and won't, in queue order: the newest edit there refused, and the newest
+        /// edit when there holds it back. Under the rule each becomes a memo of its own. An edit queued after a
+        /// refused one doesn't replace it, even one there took: that edit may have been typed over the text there
+        /// kept, which is not this one. One queued after a held edit does, since here still showed the held text
+        /// when it was typed.
+        var lost: [String]
     }
 
     /// Reads one memo's queued texts, in queue order. A create sends the memo's newest text, so what was queued
     /// before it is in it.
     static func unsent(_ queued: [Queued]) -> Unsent {
         let open = queued[(queued.lastIndex(where: \.creates) ?? queued.startIndex)...]
-        let lost = open.last.flatMap { $0.answer == .held && !$0.creates ? $0.text : nil }
-            ?? open.last { $0.answer == .refused && !$0.creates }?.text
+        var lost: [String] = []
+        if let refused = open.last(where: { $0.answer == .refused && !$0.creates }) { lost.append(refused.text) }
+        if let last = open.last, last.answer == .held, !last.creates, !lost.contains(last.text) { lost.append(last.text) }
         return Unsent(newest: open.last.flatMap { $0.answer == .taken ? nil : $0 }, lost: lost)
     }
 }
