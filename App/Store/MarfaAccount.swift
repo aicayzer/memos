@@ -86,6 +86,9 @@ enum MarfaAccount {
 
     /// Whether an address answers as a Marfa that is set up, for the tick beside it while it is typed.
     static func answers(at server: URL) async -> Bool {
+        #if DEBUG
+        if StoragePreview.current != nil { return true }
+        #endif
         guard let health = try? await Server(url: server, key: "").health(timeout: .seconds(5)) else { return false }
         return health.claimed != false && health.status != .down
     }

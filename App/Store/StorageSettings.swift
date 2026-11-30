@@ -311,7 +311,7 @@ struct StorageSettingsView: View {
             if let status = content.status {
                 statusRows(status, content: content)
             }
-            if content.choice != .marfa {
+            if content.choice == .markdown {
                 LabeledContent("Use a folder you already have") {
                     Button("Choose…") { Task { chosenFolder = await model.chooseMarkdownFolder() } }
                         .disabled(!content.choosable)
@@ -454,6 +454,7 @@ struct StorageSettingsView: View {
     #if DEBUG
     /// Opens what a preview shows over the tab, so a screenshot can be taken of it.
     private func apply(_ preview: StoragePreview) {
+        if let appearance = StoragePreview.appearance { NSApp.appearance = NSAppearance(named: appearance) }
         switch preview.dialog {
         case .none: break
         case .signIn: signIn = SignInRequest(address: "marfa.castell.example", purpose: .move)

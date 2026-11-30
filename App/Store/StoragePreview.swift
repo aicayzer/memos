@@ -1,4 +1,5 @@
 #if DEBUG
+import AppKit
 import Foundation
 
 /// A state of the Storage tab drawn from fixed values, chosen with `MEMOS_STORAGE_PREVIEW`, so every state can be
@@ -15,6 +16,13 @@ struct StoragePreview {
     let dialog: Dialog
 
     static let variable = "MEMOS_STORAGE_PREVIEW"
+
+    /// Forces light or dark, because a launch argument cannot ask for light on a Mac that is set to dark.
+    static let appearance: NSAppearance.Name? = switch ProcessInfo.processInfo.environment["MEMOS_STORAGE_PREVIEW_APPEARANCE"] {
+    case "dark": .darkAqua
+    case "light": .aqua
+    default: nil
+    }
 
     static let current: StoragePreview? = ProcessInfo.processInfo.environment[variable].flatMap(named)
 

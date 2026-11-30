@@ -32,6 +32,16 @@ final class StorageSettingsUITests: XCTestCase {
 
     func testStorageStatesInDark() throws { try capture(dark: true) }
 
+    /// The open menu is its own window, so it is only in a screenshot of the screen. This keeps the part over Settings.
+    private func croppedScreen(to frame: CGRect) throws -> NSImage {
+        let screen = XCUIScreen.main.screenshot().image
+        let cgImage = try XCTUnwrap(screen.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let scale = Double(cgImage.width) / Double(try XCTUnwrap(NSScreen.screens.first).frame.width)
+        let region = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
+        let cropped = try XCTUnwrap(cgImage.cropping(to: region))
+        return NSImage(cgImage: cropped, size: NSSize(width: region.width, height: region.height))
+    }
+
     private func capture(dark: Bool) throws {
         continueAfterFailure = false
         try IsolatedSession.require()
@@ -44,9 +54,9 @@ final class StorageSettingsUITests: XCTestCase {
                                         directoryHint: .isDirectory)
             app.launchEnvironment["MEMOS_STORE"] = folder.appending(path: "store.json").path
             app.launchEnvironment["MEMOS_STORAGE_PREVIEW"] = scene.preview
+            app.launchEnvironment["MEMOS_STORAGE_PREVIEW_APPEARANCE"] = dark ? "dark" : "light"
             app.launchArguments = ["-showInDock", "YES", "-menuBarItem", "NO", "-floating", "NO", "-sidePaneAtLaunch", "NO",
                                    "-shortcuts", "invalid"]
-                + (dark ? ["-AppleInterfaceStyle", "Dark"] : ["-AppleInterfaceStyle", "Aqua"])
             app.launch()
             defer {
                 app.terminate()
@@ -66,8 +76,7 @@ final class StorageSettingsUITests: XCTestCase {
                 XCTAssertTrue(app.menuItems["As Markdown files"].waitForExistence(timeout: 5), app.debugDescription)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-            let shot = scene.opensMenu ? XCUIScreen.main.screenshot() : settings.screenshot()
-            let image = XCTAttachment(screenshot: shot)
+            let image = scene.opensMenu ? try XCTAttachment(image: croppedScreen(to: settings.frame)) : XCTAttachment(screenshot: settings.screenshot())
             image.name = "\(scene.name) \(dark ? "dark" : "light")"
             image.lifetime = .keepAlways
             add(image)
