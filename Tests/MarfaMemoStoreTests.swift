@@ -60,6 +60,80 @@ final class Flag: Sendable {
 }
 
 @Suite struct MarfaMemoStoreTests {
+    @Test func aDraftHeldForAnotherInstanceIsNeverQueuedAgain() async throws {
+        let note = MarfaFixture.item("Confirmed")
+        let id = try #require(UUID(uuidString: note.id))
+        let (store, fake, cache) = try await MarfaFixture.store(items: [note])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { $0.kind == .updateItem ? .blocked(reason: .instanceChanged) : .accepted }
+        _ = try await store.update(id, markdown: "Old instance only", expecting: "Confirmed")
+        await store.drained()
+        await store.freeze()
+        await #expect(throws: StorageError.self) { _ = try await store.localExport() }
+        await store.thaw()
+        await store.drained()
+        let queue = try await fake.copy.queue.all()
+        #expect(queue.count == 1)
+        #expect(queue.first?.verdict == .blocked(reason: .instanceChanged))
+        #expect(fake.writes.allSatisfy { $0.kind == .updateItem })
+        await store.close()
+    }
+
+    // The input comes from the real core's queue-held-for-instance scenario. The read servers serve
+    // its replacement slice, the same slice under a different identity, and one at a later cursor.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOS_INSTANCE_COPY"] != nil))
+    func movingHeldDraftsReadsTheMatchingInstanceAndOnlyWritesLocally() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let source = URL(fileURLWithPath: try #require(env["MEMOS_INSTANCE_COPY"]))
+        let key = try #require(env["MEMOS_INSTANCE_TEST_KEY"])
+        func server(_ name: String) throws -> Server {
+            try Server(url: #require(env[name].flatMap(URL.init(string:))), key: key)
+        }
+        let replacement = try server("MEMOS_REPLACEMENT_URL")
+        let wrongIdentity = try server("MEMOS_OTHER_INSTANCE_URL")
+        let laterCursor = try server("MEMOS_LATER_CURSOR_URL")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let cache = root.appending(path: "cache")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let readServer = Mutex<Server?>(nil)
+        let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, open: { place, _, _ in
+            let url = URL(fileURLWithPath: place.store)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.copyItem(at: source, to: url)
+            }
+            let reader = readServer.withLock { $0 }
+            let copy = try await WorkingCopy.open(store: url, server: reader == nil ? nil : replacement)
+            return try MarfaMemoStore(copy: copy, place: place, cache: cache, hasServer: reader != nil, server: reader)
+        })
+        _ = try await library.convertToMarfa(server: replacement.url.absoluteString)
+        let initialStore = try #require(try await library.marfaStore())
+        let initial = Set(try await initialStore.copy.queue.all())
+        try #require(initial.count == 2 && initial.allSatisfy { $0.verdict == .blocked(reason: .instanceChanged) })
+        for reader in [nil, wrongIdentity, laterCursor, replacement] {
+            readServer.withLock { $0 = reader }
+            await library.reconnectMarfa()
+            let store = try #require(try await library.marfaStore())
+            await store.requestDrain()
+            await store.drained()
+            if reader == replacement {
+                // The missing destination stops the move after it has read all bodies. Thaw drains again.
+                await #expect(throws: StorageError.self) { _ = try await library.convert(toMarkdown: true, parent: nil) }
+            } else {
+                await #expect(throws: StorageError.self) { _ = try await library.convert(toMarkdown: false) }
+            }
+            await store.drained()
+            #expect(Set(try await store.copy.queue.all()) == initial)
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
+            #expect(!files.contains { $0.hasPrefix("replacement-read-") })
+        }
+        _ = try await library.convert(toMarkdown: false)
+        let moved = try await library.list(matching: nil).map(\.markdown).sorted()
+        #expect(moved == ["Old instance only", "held", "waiting"])
+        let files = try FileManager.default.contentsOfDirectory(atPath: cache.path)
+        #expect(!files.contains { $0.hasPrefix("replacement-read-") })
+    }
+
     // Use a copy exported after hydration in Marfa's server-restored-live test for a refused edit.
     // Its synthetic core.note carries distinct Markdown bodies in the edit and its reconstruction.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOS_RESTORED_COPY"] != nil))

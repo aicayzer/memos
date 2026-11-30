@@ -176,6 +176,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     nonisolated let copy: WorkingCopy
     private let cache: URL
     private let hasServer: Bool
+    private let server: Server?
     private let calls: CopyCalls
     private var observed: [Memo.ID: String] = [:]
     private var connection: CopyConnection = .local
@@ -221,12 +222,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// nothing and are let go of later, while the app runs.
     private var lettingGo: [String: [String]] = [:]
 
-    init(copy: WorkingCopy, place: MarfaPlace, cache: URL, hasServer: Bool, calls: CopyCalls = .copy) throws {
+    init(copy: WorkingCopy, place: MarfaPlace, cache: URL, hasServer: Bool, calls: CopyCalls = .copy, server: Server? = nil) throws {
         try MarfaPlace.check(tags: place.tags)
         self.copy = copy
         current = Mutex(place)
         self.cache = cache
         self.hasServer = hasServer
+        self.server = server
         self.calls = calls
     }
 
@@ -240,7 +242,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             await copy.close()
             throw StorageError.invalid("Another copy of Memos is using your Marfa memos. Quit it and try again.")
         }
-        return try MarfaMemoStore(copy: copy, place: place, cache: cache, hasServer: server != nil)
+        return try MarfaMemoStore(copy: copy, place: place, cache: cache, hasServer: server != nil, server: server)
     }
 
     func start() async {
@@ -307,7 +309,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     /// Lets go of the tag and image writes Settings has shown, so each memo shows what Marfa holds.
     func letGoOfShown(_ ids: Set<String>) async {
-        guard !ids.isEmpty, let writes = try? await queued() else { return }
+        guard !ids.isEmpty else { return }
+        await beginTextMutation()
+        defer { endTextMutation() }
+        guard !closed, !frozen, let writes = try? await queued() else { return }
         await letGo(writes.filter { ids.contains($0.id) })
         await refreshUnsent()
         notify()
@@ -372,7 +377,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         guard hasServer, hydrating == nil, !closed else { return }
         hydrating = Task {
             do {
-                try await calls.fill(copy, place, place.tier)
+                try await fillCopy(tier: place.tier)
             } catch {
                 marfaLog.error("hydration: \(error.localizedDescription, privacy: .public)")
             }
@@ -424,7 +429,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             throw StorageError.invalid("Memos needs to sign in to Marfa to move your memos there. Storage has not changed.")
         }
         do {
-            try await calls.fill(copy, place, place.tier)
+            try await fillCopy(tier: place.tier)
         } catch let error as MarfaError where error.isKeyRefusal {
             throw StorageError.invalid("Marfa didn't accept the sign-in. Sign in again, then move your memos. Storage has not changed.")
         } catch {
@@ -458,7 +463,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if words == nil, hydrating != nil { words = "Memos is still getting your memos from Marfa. Try again in a moment." }
         if let words { throw StorageError.invalid("\(words) Nothing has changed.") }
         do {
-            try await calls.fill(copy, place, tier)
+            try await fillCopy(tier: tier)
         } catch {
             let started = !(await sliceIsRight())
             if started {
@@ -474,6 +479,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             }
             throw StorageError.invalid("Memos couldn't get the \(tier.rawValue) from Marfa: \(error.localizedDescription)\(tail)")
         }
+    }
+
+    // A full hydration can adopt a replacement instance. Keep it outside every read-and-recover operation.
+    private func fillCopy(tier: MarfaPlace.Tier) async throws {
+        try await withWritableText { try await calls.fill(copy, place, tier) }
     }
 
     // MARK: Reads
@@ -504,6 +514,72 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             throw StorageError.invalid("Memos is still getting your memos from Marfa. Try again when it finishes.")
         }
         return rows
+    }
+
+    /// A local export is the only automatic recovery for text that belongs to a different instance.
+    struct LocalExport {
+        var memos: [Memo]
+        var instanceWrites: Set<QueuedWrite> = []
+    }
+
+    func localExport() async throws -> LocalExport {
+        let projected = try await allMemos()
+        let writes = Self.textForOtherInstances(in: try await copy.queue.all())
+        guard !writes.isEmpty else { return LocalExport(memos: projected) }
+        let confirmed = try await confirmedMemosForExport()
+        var memos = Dictionary(uniqueKeysWithValues: projected.map { ($0.id, $0) })
+        for (item, drafts) in Dictionary(grouping: writes, by: \.itemId) {
+            guard let id = item.flatMap(UUID.init(uuidString:)) else { throw StorageError.changedDuringConversion }
+            let visible = memos[id]
+            memos[id] = confirmed[id] ?? visible
+            var bodies = Set([memos[id]?.markdown].compactMap { $0 })
+            for write in drafts {
+                guard let text = Self.body(of: write), bodies.insert(text).inserted else { continue }
+                let date = MemoFile.canonicalDate(Self.date(write.queuedAt) ?? .distantPast)
+                let kept = memos[id] == nil ? id : Self.keptID(for: write)
+                if memos[kept]?.markdown == text { continue }
+                // A recovery from before this hold may itself have been edited.
+                let key = memos[kept] == nil ? kept : UUID.memoID()
+                memos[key] = Memo(id: key, markdown: text, favorite: visible?.favorite ?? false, createdAt: date, updatedAt: date)
+            }
+            if var visible, bodies.insert(visible.markdown).inserted {
+                visible = Memo(id: .memoID(), markdown: visible.markdown, favorite: visible.favorite,
+                               createdAt: visible.createdAt, updatedAt: visible.updatedAt)
+                memos[visible.id] = visible
+            }
+        }
+        return LocalExport(memos: Array(memos.values), instanceWrites: Set(writes))
+    }
+
+    /// The working copy projects old drafts over rows in the replacement instance. An empty copy reads
+    /// the confirmed bodies without releasing, withdrawing or sending anything from the owner's copy.
+    private func confirmedMemosForExport() async throws -> [Memo.ID: Memo] {
+        guard let server else {
+            throw StorageError.invalid("Memos needs to reach Marfa to copy changes held for a different instance. Your memos are still here.")
+        }
+        let frozen = try await copy.status()
+        let folder = cache.appending(path: "replacement-read-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let reader = try await WorkingCopy.open(store: folder.appending(path: "copy.marfa"), server: server)
+        do {
+            _ = try await reader.hydrate(types: [MarfaPlace.noteType], tier: SliceTier(place.marfaTier))
+            let read = try await reader.status()
+            guard frozen.instanceId != nil, read.instanceId == frozen.instanceId,
+                  frozen.eventCursor != nil, read.eventCursor == frozen.eventCursor else { throw StorageError.changedDuringConversion }
+            let rows = try await reader.items.list(ListFilters(types: [MarfaPlace.noteType], tier: place.marfaTier))
+            guard rows.completeness == .complete else { throw StorageError.changedDuringConversion }
+            let result = rows.rows.filter(isMemo).compactMap { item -> Memo? in
+                guard var memo = memo(of: item) else { return nil }
+                memo.favorite = item.tags.contains(MarfaPlace.favoriteTag)
+                return memo
+            }
+            await reader.close()
+            return Dictionary(uniqueKeysWithValues: result.map { ($0.id, $0) })
+        } catch {
+            await reader.close()
+            throw error
+        }
     }
 
     private func memos() async throws -> (rows: [Memo], completeness: Completeness) {
@@ -740,11 +816,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// couldn't be kept as a memo, or a text Marfa hasn't answered for a memo the copy no longer shows and the
     /// person didn't delete. A memo Marfa refused to create isn't: it is among the memos, with the newest text queued for it, as
     /// long as the queue keeps it.
-    func textLeftBehind() async throws -> StorageError? {
+    func textLeftBehind(exportedInstanceWrites: Set<QueuedWrite> = []) async throws -> StorageError? {
         let writes = try await queued()
+        let fromOtherInstances = Set(Self.textForOtherInstances(in: writes))
+        guard fromOtherInstances == exportedInstanceWrites else { return .changedDuringConversion }
         let refused = await refusedCreates(in: writes)
         let deleted = Set(writes.filter { $0.kind == .deleteItem }.compactMap(\.itemId))
-        for (item, texts) in Self.texts(in: writes) {
+        for (item, texts) in Self.texts(in: writes.filter { !fromOtherInstances.contains($0) }) {
             let unsent = TextRule.unsent(texts)
             let lost = refused.contains(item) ? [] : unsent.lost
             if !unsent.reconstructing && !lost.isEmpty { return .changedDuringConversion }
@@ -795,7 +873,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     // A restore can make a previously hidden edit depend on a new create. Reconsider it with that create.
-    private func beingLetGo(_ write: QueuedWrite) -> Bool { lettingGo[write.id] == write.dependsOn }
+    private func beingLetGo(_ write: QueuedWrite) -> Bool {
+        !Self.heldForAnotherInstance(write) && lettingGo[write.id] == write.dependsOn
+    }
 
     /// A write blocked on the credential goes at the next drain after the person signs in again, and one blocked on
     /// a spent key at the drain after Memos releases it under a fresh key, so each stays the memo's text. Every other
@@ -839,6 +919,18 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     private static func body(of write: QueuedWrite) -> String? { write.body["properties"]?.object?["body"]?.string }
+
+    private static func heldForAnotherInstance(_ write: QueuedWrite) -> Bool {
+        if case .blocked(.instanceChanged, _)? = write.verdict { true } else { false }
+    }
+
+    private static func textForOtherInstances(in writes: [QueuedWrite]) -> [QueuedWrite] {
+        let items = Set(writes.filter(heldForAnotherInstance).compactMap(\.itemId))
+        return writes.filter { write in
+            (write.kind == .createItem || write.kind == .updateItem) && write.itemId.map(items.contains) == true
+                && body(of: write) != nil && answer(write.verdict) != .taken
+        }
+    }
 
     /// Every memo Marfa refused to create and the copy doesn't hold, read from every write the queue
     /// keeps for it, answered or not: its newest text, its favorite, and whether the person deleted it.
@@ -905,7 +997,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// which puts its row back to what Marfa holds. A write the queue doesn't let go of yet, because it is unanswered,
     /// a write waits on it, or withdrawing it needs the server, counts for nothing until it does.
     private func letGo(_ writes: [QueuedWrite]) async {
-        for write in writes.reversed() {
+        for write in writes.reversed() where !Self.heldForAnotherInstance(write) {
             let gone: Bool
             switch Self.answer(write.verdict) {
             case .refused: gone = (try? await copy.queue.discard(write.id)) == true
@@ -1036,10 +1128,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         lettingGo.removeAll()
         await letGo(retried)
         let writes = all.filter { !retried.contains($0) }
+        let fromOtherInstances = Set(Self.textForOtherInstances(in: all).compactMap(\.itemId))
         let refusedCreates = await refusedCreates(in: writes)
         var problems: [String] = []
         var told: Set<String> = []
-        for (item, texts) in Self.texts(in: writes) {
+        for (item, texts) in Self.texts(in: writes) where !fromOtherInstances.contains(item) {
             let unsent = TextRule.unsent(texts)
             let lostWrites = writes.filter { write in
                 guard write.itemId == item, Self.body(of: write) != nil else { return false }
@@ -1237,6 +1330,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private static func stuck(_ write: QueuedWrite, in writes: [String: QueuedWrite], refused: Set<String>,
                               seen: Set<String>) -> MarfaStatus.Stuck? {
         switch write.verdict {
+        case .blocked(.instanceChanged, _)?: return .heldBack
         case .blocked(.credentialRefused, _)?: return .signIn
         case .blocked(.keySpent, _)?: return nil
         case .refused?, .blocked?, .dead?:
