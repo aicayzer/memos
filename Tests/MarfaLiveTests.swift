@@ -311,6 +311,89 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
+    /// The refill a place change makes is the copy's own hydration, which keeps the queue: a write made before it
+    /// is still queued after it and reaches Marfa where it was written.
+    @Test(.timeLimit(.minutes(2))) func aQueuedWriteSurvivesFillingTheCopyForAnotherTier() async throws {
+        guard let server = try Server.fromEnvironment() else {
+            Issue.record("the environment names no server")
+            return
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appending(path: "reader"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tag = "memos-live-\(UUID().uuidString.lowercased().prefix(8))"
+        let place = MarfaPlace(server: LiveServer.url ?? "", tier: .library, tags: [tag], store: "")
+        let copy = try await WorkingCopy.open(store: root.appending(path: "copy.marfa"), server: server)
+        let reader = try await WorkingCopy.open(store: root.appending(path: "reader/reader.marfa"), server: server)
+        var failure: (any Error)?
+        do {
+            _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(.library), edgeTypes: place.sliceEdgeTypes)
+            // Nothing holds the copy's updates, so nothing sends the write until the drain below.
+            let id = UUID.v7()
+            let text = "# Written before the place changed\n"
+            _ = try await copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string(text)], tags: [tag],
+                                                  tier: .library, id: id.marfaID))
+            let queued = try await copy.queue.all().map(\.id)
+            #expect(!queued.isEmpty)
+            _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(.feed), edgeTypes: place.sliceEdgeTypes)
+            #expect(try await copy.queue.all().map(\.id) == queued)
+            let report = try await copy.queue.drain()
+            #expect(report.verdicts.allSatisfy { $0.verdict == .accepted }, "\(report.verdicts.map { String(describing: $0.verdict) })")
+
+            _ = try await reader.hydrate(types: [MarfaPlace.noteType], tier: .all)
+            let item = try #require(try await reader.items.get(id.marfaID))
+            #expect(item.tier == .library && item.properties["body"]?.string == text)
+        } catch {
+            failure = error
+        }
+        await copy.close()
+        try await removeEverything(tagged: tag, images: [], from: reader)
+        await reader.close()
+        if let failure { throw failure }
+    }
+
+    /// The same through the library: a memo with text still on its way when the place changes stays in Marfa, where
+    /// it was written, and Memos no longer shows it until the place is chosen again.
+    @Test(.timeLimit(.minutes(2))) func aMemoWrittenJustBeforeAPlaceChangeReachesMarfaWhereItWasWritten() async throws {
+        guard let url = LiveServer.url, let server = try Server.fromEnvironment() else {
+            Issue.record("the environment names no server")
+            return
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appending(path: "reader"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tag = "memos-live-\(UUID().uuidString.lowercased().prefix(8))"
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), connect: { _ in try Server.fromEnvironment() })
+        let reader = try await WorkingCopy.open(store: root.appending(path: "reader/reader.marfa"), server: server)
+        var failure: (any Error)?
+        do {
+            _ = try await store.convertToMarfa(server: url, tier: .library, tags: [tag])
+            try await Self.waitUntilSent(store)
+            let memo = try await store.create(markdown: "# Written just before\n")
+            let status = try await store.setPlace(.feed)
+            #expect(status.marfa?.tier == .feed)
+            try await Self.waitUntilSent(store)
+            #expect(await store.marfaStatus()?.problem == nil)
+            #expect(try await store.get(memo.id) == nil)
+
+            let fresh = try await store.create(markdown: "# In the feed\n")
+            try await Self.waitUntilSent(store)
+            _ = try await reader.hydrate(types: [MarfaPlace.noteType], tier: .all)
+            let first = try #require(try await reader.items.get(memo.id.marfaID))
+            let second = try #require(try await reader.items.get(fresh.id.marfaID))
+            #expect(first.tier == .library && first.properties["body"]?.string == "# Written just before\n")
+            #expect(second.tier == .feed && second.tags == [tag])
+
+            _ = try await store.setPlace(.library)
+            #expect(try await store.get(memo.id)?.markdown == "# Written just before\n")
+        } catch {
+            failure = error
+        }
+        try await removeEverything(tagged: tag, images: [], from: reader)
+        await reader.close()
+        if let failure { throw failure }
+    }
+
     private static func waitUntilSent(_ store: LibraryStore) async throws {
         try await waitUntil(timeout: .seconds(60)) {
             guard let marfa = await store.marfaStatus() else { return false }

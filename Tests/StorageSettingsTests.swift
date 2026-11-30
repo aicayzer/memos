@@ -55,7 +55,7 @@ import Testing
         #expect(content.storageFooter == "Memos keeps a copy on this Mac, so it works offline.")
         #expect(content.heldLines.isEmpty)
         let place = try #require(content.place)
-        #expect(place == StorageContent.Place(place: "Library", saveAs: "Note", tags: "None",
+        #expect(place == StorageContent.Place(tier: .library, saveAs: "Note", tags: "",
                                               footer: "Memos shows every note in your library, from any app."))
     }
 
@@ -68,7 +68,7 @@ import Testing
         let place = MarfaPlace(server: "http://localhost:8080", tier: .feed, tags: ["inbox", "memo"], store: "")
         let content = Self.content(MarfaStatus(connection: .following, unsent: 0), place: place)
         #expect(content.account?.address == "localhost:8080")
-        #expect(content.place?.place == "Feed")
+        #expect(content.place?.tier == .feed)
         #expect(content.place?.tags == "inbox, memo")
         #expect(content.place?.footer == "Memos shows every note in your feed, from any app.")
     }
@@ -108,7 +108,18 @@ import Testing
         // Two of the four queued changes are held, so only two wait for Marfa.
         let status = MarfaStatus(connection: .offline, unsent: 4, stuck: [.heldBack: 1, .signIn: 1])
         #expect(Self.content(status).status?.text == "Offline, 2 changes to send")
-        #expect(Self.content(MarfaStatus(connection: .following, unsent: 1, stuck: [.heldBack: 1])).status?.text == "Up to date")
+    }
+
+    @Test func changesThatCantBeSentAreTheStatusNotUpToDate() {
+        let one = Self.content(MarfaStatus(connection: .following, unsent: 1, stuck: [.heldBack: 1]))
+        #expect(one.status == StorageContent.Status(text: "1 change not sent", light: .orange))
+        let refused = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.refused: 2]))
+        #expect(refused.status == StorageContent.Status(text: "2 changes not sent", light: .orange))
+        let all = Self.content(MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .heldBack: 1, .signIn: 1]))
+        #expect(all.status == StorageContent.Status(text: "4 changes not sent", light: .orange))
+        #expect(all.heldLines.count == 3)
+        // Up to date only when nothing is unsent or held.
+        #expect(Self.content(MarfaStatus(connection: .following, unsent: 0)).status?.text == "Up to date")
     }
 
     @Test func aRefusedSignInAsksToSignInAgain() {
@@ -185,26 +196,25 @@ import Testing
         #expect(!prompt.leaveIsDestructive)
     }
 
-    @Test func signingOutWithUnsentChangesSaysHowManyAndDeletesThem() {
+    @Test func signingOutWithUnsentChangesAddsHowManyAndThatLeavingDeletesThem() {
         let prompt = SignOutPrompt(memos: 342, unsent: 3, copies: true)
-        #expect(prompt.message.hasPrefix("3 changes haven't reached Marfa, and Marfa won't get them once you sign out."))
-        #expect(prompt.message.contains("Signing out without copying deletes the changes"))
+        #expect(prompt.message == "Memos can copy your 342 memos into Memos first, so you can keep writing here. 3 changes haven't reached Marfa, and Sign Out Without Copying deletes them. Your notes in Marfa don't change.")
         #expect(prompt.copyTitle == "Copy and Sign Out")
-        #expect(prompt.leaveTitle == "Sign Out and Delete Changes")
+        #expect(prompt.leaveTitle == "Sign Out Without Copying")
         #expect(prompt.leaveIsDestructive)
         let one = SignOutPrompt(memos: 1, unsent: 1, copies: true)
-        #expect(one.message.hasPrefix("1 change hasn't reached Marfa, and Marfa won't get it once you sign out."))
-        #expect(one.message.contains("copy your memo into Memos"))
+        #expect(one.message == "Memos can copy your memo into Memos first, so you can keep writing here. 1 change hasn't reached Marfa, and Sign Out Without Copying deletes it. Your notes in Marfa don't change.")
     }
 
     @Test func signingOutAfterTheMemosAreCopiedOffersNoCopy() {
         let clean = SignOutPrompt(memos: 0, unsent: 0, copies: false)
         #expect(clean.copyTitle == nil)
         #expect(clean.leaveTitle == "Sign Out")
+        #expect(!clean.leaveIsDestructive)
         #expect(clean.message == "Your memos are already on this Mac. Your notes in Marfa don't change.")
         let unsent = SignOutPrompt(memos: 0, unsent: 2, copies: false)
         #expect(unsent.copyTitle == nil)
         #expect(unsent.leaveIsDestructive)
-        #expect(unsent.message.contains("2 changes haven't reached Marfa"))
+        #expect(unsent.message == "Your memos are already on this Mac. 2 changes haven't reached Marfa, and Sign Out deletes them. Your notes in Marfa don't change.")
     }
 }
