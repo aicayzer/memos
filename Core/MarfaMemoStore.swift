@@ -111,6 +111,46 @@ struct MarfaStatus: Equatable, Sendable {
     }
 }
 
+/// One generation settles when it publishes, or when its queue read fails while it is still the latest.
+/// An older refresh waits here, so the store suspends and the newer refresh can run.
+private final class RefreshGate: Sendable {
+    private struct Waiter {
+        var generation: Int
+        var continuation: CheckedContinuation<Void, Never>
+    }
+
+    private struct State {
+        var settled = 0
+        var waiters: [Waiter] = []
+    }
+
+    private let state = Mutex(State())
+
+    func settle(_ generation: Int) {
+        let ready = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            guard generation > state.settled else { return [] }
+            state.settled = generation
+            let ready = state.waiters.filter { $0.generation < generation }.map(\.continuation)
+            state.waiters.removeAll { $0.generation < generation }
+            return ready
+        }
+        // Off this call, so a waiter that needs the store does not run inside settle.
+        for continuation in ready { Task.detached { continuation.resume() } }
+    }
+
+    /// Returns at once when a newer generation has already settled. Otherwise waits, and tells `onWait` first.
+    func wait(after generation: Int, onWait: (@Sendable () -> Void)?) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let waiting = state.withLock { state -> Bool in
+                if state.settled > generation { return false }
+                state.waiters.append(Waiter(generation: generation, continuation: continuation))
+                return true
+            }
+            if waiting { onWait?() } else { continuation.resume() }
+        }
+    }
+}
+
 /// Memos kept as items in a working copy of a person's Marfa. Reads come only from the copy; writes are
 /// queued there and sent by a drain, so everything works offline and nothing waits on the server.
 actor MarfaMemoStore: MemoStore, ImageStore {
@@ -159,8 +199,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var favoriteNotSaved: [String: Bool] = [:]
     /// Nil in the app. A test holds a refresh here once that refresh has read the queue.
     private var refreshPause: (@Sendable () async -> Void)?
-    /// The newest refresh. An older one writes nothing once this has moved on.
+    /// Nil in the app. Called once a superseded refresh is waiting. A caller hops before touching the store.
+    private var refreshWaiting: (@Sendable () -> Void)?
+    /// The newest refresh. An older one publishes nothing once this has moved on.
     private var refreshGeneration = 0
+    /// Settles a refresh that published, or that gave up after a failed queue read.
+    private let refreshGate = RefreshGate()
     /// Set while the copy holds another tier than the place's, until a fill for the place ends.
     private var restoring = false
     private var problem: String?
@@ -1034,16 +1078,28 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         refreshPause = pause
     }
 
+    /// Sets the test notice for a superseded refresh that is waiting. Nil in the app.
+    func setRefreshWaiting(_ waiting: (@Sendable () -> Void)?) {
+        refreshWaiting = waiting
+    }
+
     /// Counts the queue: every write Marfa hasn't taken, those that can still go, and those that can't, by why.
     /// `status` reads this cache, so a method that changes the queue awaits this before it returns. The follow
     /// refreshes too, once the copy reports the change, and that report can arrive after the method has returned.
-    /// An older refresh writes nothing once a newer one has started, so its read cannot replace that count.
+    /// A refresh publishes only while it is still the latest. An older one waits for that publish, then writes nothing.
     private func refreshUnsent() async {
         refreshGeneration += 1
         let generation = refreshGeneration
         let all = try? await copy.queue.all()
         if let refreshPause { await refreshPause() }
-        guard generation == refreshGeneration, let all else { return }
+        guard let all else {
+            await deferToNewer(generation)
+            return
+        }
+        guard generation == refreshGeneration else {
+            await deferToNewer(generation)
+            return
+        }
         let writes = all.filter { !lettingGo.contains($0.id) }
         let unsent = writes.filter {
             switch $0.verdict {
@@ -1053,7 +1109,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }.count
         let byID = Dictionary(writes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let refusedItems = await refusedCreates(in: writes)
-        guard generation == refreshGeneration else { return }
+        guard generation == refreshGeneration else {
+            await deferToNewer(generation)
+            return
+        }
         var stuck: [MarfaStatus.Stuck: Int] = [:]
         var waiting = 0
         var shown: Set<String> = []
@@ -1071,6 +1130,17 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         self.stuck = stuck
         self.tagOrImageWrites = shown
         self.favoriteNotSaved = favoriteNotSaved
+        refreshGate.settle(generation)
+    }
+
+    /// Publishes nothing. Waits until a newer refresh publishes, unless this read failed and it is still the latest:
+    /// that one settles so a refresh waiting on it does not hang.
+    private func deferToNewer(_ generation: Int) async {
+        guard generation != refreshGeneration else {
+            refreshGate.settle(generation)
+            return
+        }
+        await refreshGate.wait(after: generation, onWait: refreshWaiting)
     }
 
     /// Why a write can't go to Marfa, or nil when it can or Marfa took it. A write waiting behind another can't go

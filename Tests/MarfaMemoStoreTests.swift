@@ -981,6 +981,59 @@ final class Flag: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
+    /// The newer refresh has read both writes and is held before it publishes. The older create must not
+    /// return in that window. Once the newer refresh publishes, both counts are 2 and both texts stay queued.
+    @Test func anOlderCreateWaitsForTheNewerRefreshToPublish() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let pause = QueuedPause()
+        let notice = WaitNotice()
+        defer { pause.releaseAll() }
+        await store.setRefreshPause { await pause.pause() }
+        // Hop off the store: this runs before the wait suspends.
+        await store.setRefreshWaiting { Task { notice.waiting() } }
+
+        let older = Task { () -> MarfaStatus in
+            defer { notice.returned() }
+            _ = try await store.create(markdown: "First\n")
+            return await store.status()
+        }
+        await pause.untilParked(0)
+        let newer = Task { () -> MarfaStatus in
+            _ = try await store.create(markdown: "Second\n")
+            return await store.status()
+        }
+        await pause.untilParked(1)
+
+        async let decided = notice.untilDecided()
+        pause.release(0)
+        let waiting = await decided
+        let during = await store.status()
+        #expect(waiting)
+        #expect(during.unsent == 0)
+        #expect(during.waiting == 0)
+
+        pause.release(1)
+        let olderStatus = try await older.value
+        let newerStatus = try await newer.value
+        #expect(olderStatus.unsent == 2)
+        #expect(olderStatus.waiting == 2)
+        #expect(newerStatus.unsent == 2)
+        #expect(newerStatus.waiting == 2)
+        let status = await store.status()
+        #expect(status.unsent == 2)
+        #expect(status.waiting == 2)
+        let queued = try await store.copy.queue.all()
+        #expect(queued.contains { Self.body(of: $0) == "First\n" })
+        #expect(queued.contains { Self.body(of: $0) == "Second\n" })
+        await store.setRefreshPause(nil)
+        await store.setRefreshWaiting(nil)
+        await store.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+
     /// The follow is not started. The fake copy refuses the image, the create throws, and the queued text still counts.
     @Test func aCreateWhoseImageCantBeAttachedStillCounts() async throws {
         let png = MarfaFixture.png(4)
@@ -1257,6 +1310,103 @@ private final class RefreshHold: Sendable {
             return holding
         }
         holding?.resume()
+    }
+}
+
+/// Parks each refresh until that arrival is released. `releaseAll` lets a late arrival through.
+private final class QueuedPause: Sendable {
+    private struct State {
+        var next = 0
+        var parked: [Int: CheckedContinuation<Void, Never>] = [:]
+        var arrived: [Int: CheckedContinuation<Void, Never>] = [:]
+        var released: Set<Int> = []
+        var open = false
+    }
+
+    private let state = Mutex(State())
+
+    func pause() async {
+        let ticket = state.withLock { state -> Int in
+            let ticket = state.next
+            state.next += 1
+            return ticket
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (pass, arrived) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+                let arrived = state.arrived.removeValue(forKey: ticket)
+                if state.open || state.released.contains(ticket) { return (true, arrived) }
+                state.parked[ticket] = cont
+                return (false, arrived)
+            }
+            if let arrived { Task { arrived.resume() } }
+            if pass { cont.resume() }
+        }
+    }
+
+    func untilParked(_ ticket: Int) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let resumeNow = state.withLock { state -> Bool in
+                if state.parked[ticket] != nil || state.released.contains(ticket) || state.open { return true }
+                state.arrived[ticket] = cont
+                return false
+            }
+            if resumeNow { cont.resume() }
+        }
+    }
+
+    func release(_ ticket: Int) {
+        let parked = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.released.insert(ticket)
+            return state.parked.removeValue(forKey: ticket)
+        }
+        parked?.resume()
+    }
+
+    func releaseAll() {
+        let pending = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.open = true
+            let pending = Array(state.parked.values) + Array(state.arrived.values)
+            state.parked.removeAll()
+            state.arrived.removeAll()
+            return pending
+        }
+        for continuation in pending { continuation.resume() }
+    }
+}
+
+/// The first of "the refresh is waiting" and "the older create returned".
+private final class WaitNotice: Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<Bool, Never>?
+        var result: Bool?
+    }
+
+    private let state = Mutex(State())
+
+    func untilDecided() async -> Bool {
+        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            let immediate = state.withLock { state -> Bool? in
+                if let result = state.result { return result }
+                state.continuation = cont
+                return nil
+            }
+            if let immediate { cont.resume(returning: immediate) }
+        }
+    }
+
+    func waiting() { finish(true) }
+
+    func returned() { finish(false) }
+
+    private func finish(_ waiting: Bool) {
+        let continuation = state.withLock { state -> CheckedContinuation<Bool, Never>? in
+            if state.result != nil { return nil }
+            state.result = waiting
+            let continuation = state.continuation
+            state.continuation = nil
+            return continuation
+        }
+        continuation?.resume(returning: waiting)
     }
 }
 
