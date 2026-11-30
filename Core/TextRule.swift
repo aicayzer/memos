@@ -41,7 +41,7 @@ enum TextRule {
         /// text there kept.
         case refused
         /// There won't take the text unless it is sent again, which nothing here asks for, so there doesn't hold
-        /// it. Here keeps showing it until it is let go of.
+        /// it. Here keeps showing it until it is let go of, or, when it is dead, until there takes a later text.
         case held
     }
 
@@ -82,9 +82,10 @@ enum TextRule {
         return Unsent(newest: open.last.flatMap { $0.answer == .taken ? nil : $0 }, lost: lost)
     }
 
-    /// Whether here still showed `earlier`'s text when `later` was queued. Here shows a held text until it is let
-    /// go of, and a refused one until the refusal reaches here, which only both times tell. A clock set back
-    /// between the two queuings makes them unreadable.
+    /// Whether here still showed `earlier`'s text when `later` was queued, or a text typed over it. Here shows a
+    /// held text until it is let go of, or a dead one until there takes a later text, and a refused one until the
+    /// refusal reaches here, which only both times tell. A clock set back between the two queuings makes them
+    /// unreadable.
     private static func typed(_ later: Queued, over earlier: Queued) -> Bool {
         guard earlier.answer == .refused else { return true }
         guard let queued = later.queuedAt, let refused = earlier.answeredAt, let earlierQueued = earlier.queuedAt,

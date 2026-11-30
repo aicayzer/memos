@@ -623,7 +623,7 @@ final class Flag: Sendable {
     }
 
     /// A held edit the queue can't withdraw is told, even when Marfa took the edit typed over it. The fake copy can't
-    /// withdraw a dead write, which stands for a withdraw the core can't make offline or once Marfa's row moved.
+    /// withdraw a dead write, which stands for a withdraw the core can't make, such as one that can't read Marfa.
     @Test(.timeLimit(.minutes(1)))
     func aHeldEditThatCantBeWithdrawnIsTold() async throws {
         let seeded = MarfaFixture.item("Seeded\n")
