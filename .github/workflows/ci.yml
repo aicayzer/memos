@@ -122,7 +122,7 @@ jobs:
             -derivedDataPath build -testPlan Full -resultBundlePath build/Full.xcresult \
             $SIGNING test-without-building 2>&1 | tee test.log
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: ${{ failure() || cancelled() }}
         with:
           name: app-test-results
           retention-days: 7
@@ -171,7 +171,7 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             $SKIPPED test 2>&1 | tee ui.log
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: ${{ failure() || cancelled() }}
         with:
           name: ui-test-results
           retention-days: 7

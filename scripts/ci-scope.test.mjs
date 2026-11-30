@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { needsBuild } from './ci-scope.mjs'
 
 test('prose, design, records and ignore rules need no build', () => {
@@ -28,11 +29,13 @@ test('an empty diff keeps the lanes', () => {
 
 // A push to main keeps every lane, whatever the commit touches and whatever
 // the event carries as its base.
+const script = fileURLToPath(new URL('./ci-scope.mjs', import.meta.url))
+
 function scope(env) {
   const dir = mkdtempSync(join(tmpdir(), 'ci-scope-'))
   const output = join(dir, 'output')
   try {
-    execFileSync('node', ['scripts/ci-scope.mjs'], {
+    execFileSync(process.execPath, [script], {
       env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, ...env },
     })
     return readFileSync(output, 'utf8').trim()
