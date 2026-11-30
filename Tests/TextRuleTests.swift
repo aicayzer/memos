@@ -344,6 +344,28 @@ struct SeededRandom: RandomNumberGenerator {
             }
         }
 
+        /// What a move out copies, read as `LibraryStore` reads it, or why it stops.
+        func moveOut() async throws -> (stop: StorageError?, memos: [Memo]) {
+            let exported: MarfaMemoStore.LocalExport
+            do { exported = try await store.localExport() } catch let error as StorageError { return (error, []) }
+            if let stop = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites) { return (stop, []) }
+            return (nil, exported.memos)
+        }
+        /// Text held for another instance is copied only after reading that instance, which this fake has none of.
+        func heldForAnotherInstance() async throws -> Bool {
+            try await !textHeldForAnotherInstance().isEmpty
+        }
+        /// The texts the queue still keeps for a memo with a write held for another instance. They stay there until
+        /// the owner releases them, and a move out copies them after reading that instance.
+        func textHeldForAnotherInstance() async throws -> Set<String> {
+            let queue = try await fake.copy.queue.all()
+            let items = Set(queue.filter { $0.verdict == .blocked(reason: .instanceChanged) }.compactMap(\.itemId))
+            return Set(queue.compactMap { write -> String? in
+                guard let item = write.itemId, items.contains(item), !Self.took(write.verdict) else { return nil }
+                return write.body["properties"]?.object?["body"]?.string
+            })
+        }
+
         for _ in 0..<300 {
             let memos = try await store.list(matching: nil)
             let memo = memos.randomElement(using: &random)
@@ -408,15 +430,17 @@ struct SeededRandom: RandomNumberGenerator {
             case 12:
                 steps.append("freeze for a move out")
                 await store.freeze()
-                if let stop = try await store.textLeftBehind() {
+                let (stop, exported) = try await moveOut()
+                if let stop {
                     stops += 1
                     let waiting = try await fake.copy.queue.all().contains { write in
                         guard let item = write.itemId, archived.contains(item), write.kind == .createItem || write.kind == .updateItem else { return false }
                         return write.verdict == nil
                     }
-                    #expect(waiting, "seed \(seed): a move out stopped (\(stop.localizedDescription)) after:\n\(steps.joined(separator: "\n"))")
+                    let needsReplacement = try await heldForAnotherInstance()
+                    #expect(waiting || needsReplacement, "seed \(seed): a move out stopped (\(stop.localizedDescription)) after:\n\(steps.joined(separator: "\n"))")
                 } else {
-                    let copied = Set(try await store.allMemos().map(\.markdown)).union(heldElsewhere())
+                    let copied = Set(exported.map(\.markdown)).union(heldElsewhere())
                     let left = required.subtracting(copied)
                     #expect(left.isEmpty, "seed \(seed): a move out would leave \(left.sorted()) behind. Queue history:\n\(history(of: left))\nSteps:\n\(steps.joined(separator: "\n"))")
                 }
@@ -472,10 +496,22 @@ struct SeededRandom: RandomNumberGenerator {
         let counted = await store.status().stuck[.heldBack] ?? 0
         #expect(counted >= heldCreates, "seed \(seed): \(heldCreates) new memos held back, \(counted) counted, after:\n\(steps.joined(separator: "\n"))")
         await store.freeze()
-        let stop = try await store.textLeftBehind()
-        #expect(stop == nil, "seed \(seed): a move out stopped once Marfa answered everything (\(stop?.localizedDescription ?? "")) after:\n\(steps.joined(separator: "\n"))")
+        let (stop, _) = try await moveOut()
+        let needsReplacement = try await heldForAnotherInstance()
+        #expect(stop == nil || needsReplacement, "seed \(seed): a move out stopped once Marfa answered everything (\(stop?.localizedDescription ?? "")) after:\n\(steps.joined(separator: "\n"))")
         await store.thaw()
+        // Only the owner's release sends text held for another instance, so no new memo carries it there.
+        let instanceBodies = Set(fake.writes.compactMap { write -> String? in
+            guard write.verdict == .blocked(reason: .instanceChanged) else { return nil }
+            return write.body["properties"]?.object?["body"]?.string
+        })
+        let resent = fake.writes.filter { write in
+            write.kind == .createItem && write.verdict != .blocked(reason: .instanceChanged)
+                && write.body["properties"]?.object?["body"]?.string.map(instanceBodies.contains) == true
+        }
+        #expect(resent.isEmpty, "seed \(seed): text held for another instance went out again in \(resent.map(\.id)) after:\n\(steps.joined(separator: "\n"))")
         let held = Set(try await store.list(matching: nil).map(\.markdown)).union(heldElsewhere())
+            .union(try await textHeldForAnotherInstance())
         let missing = required.subtracting(held)
         let heldBack = fake.writes.filter { write in holds.contains { $0 == write.verdict } }.count
         print("everyTypedTextSurvivesTheDrain seed \(seed): \(steps.count) steps, \(required.count) texts, \(heldBack) writes held back, \(heldCreates) new memos still held back, \(archived.count) archived, \(stops) move outs stopped, \(missing.count) lost")
