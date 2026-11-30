@@ -160,6 +160,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         /// Nil until the copy is first filled.
         var sliceTier: @Sendable (WorkingCopy) async throws -> SliceTier?
         var fill: @Sendable (WorkingCopy, MarfaPlace, MarfaPlace.Tier) async throws -> Void
+        var spentKeyCandidates: @Sendable (WorkingCopy) async throws -> [QueuedWrite] = { try await $0.queue.all() }
 
         static let copy = CopyCalls(
             sliceTier: { try await $0.status().sliceTier },
@@ -283,11 +284,15 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// refusal kept under another contract version (`idempotency_contract_changed`), so the key holds an answer that
     /// applied none of the write and a fresh key can't apply it twice (`queue-and-verdicts/release-fresh-key`).
     private func releaseSpentKeys() async -> Bool {
-        guard hasServer, !closed, let writes = try? await copy.queue.all() else { return false }
+        guard hasServer, !closed, let writes = try? await calls.spentKeyCandidates(copy) else { return false }
         var released = false
         for write in writes where Self.onSpentKey(write) && releasedFromSpentKeys.insert(write.id).inserted {
             do {
-                if try await copy.queue.release(write.id) { released = true }
+                if try await copy.queue.release(write.id, ifBlockedFor: .keySpent) {
+                    released = true
+                } else {
+                    releasedFromSpentKeys.remove(write.id)
+                }
             } catch {
                 releasedFromSpentKeys.remove(write.id)
                 problem = "Memos couldn't send changes to Marfa again: \(error.localizedDescription)"

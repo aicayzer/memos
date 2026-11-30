@@ -839,6 +839,46 @@ final class Flag: Sendable {
         #expect(attempts.values.allSatisfy { $0.count == 2 && Set($0).count == 2 })
     }
 
+    @Test func aWriteReclassifiedAfterTheSpentKeyReadKeepsItsHoldAndItsRetry() async throws {
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        fake.verdict = { _ in .blocked(reason: .keySpent) }
+        _ = try await fake.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string("Draft")],
+                                                   tier: .library, id: ItemID.make()))
+        _ = try await fake.copy.queue.drain()
+        let id = try #require(fake.writes.first?.id)
+        var calls = MarfaMemoStore.CopyCalls.copy
+        let changed = Mutex(false)
+        calls.spentKeyCandidates = { copy in
+            let snapshot = try await copy.queue.all()
+            let first = changed.withLock { seen in
+                defer { seen = true }
+                return !seen
+            }
+            if first {
+                _ = try await copy.queue.release(id)
+                fake.verdict = { _ in .blocked(reason: .instanceChanged) }
+                _ = try await copy.queue.drain()
+            }
+            return snapshot
+        }
+        let cache = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true, calls: calls)
+        await store.holdDrains(true)
+        await store.start()
+        #expect(fake.writes.first?.verdict == .blocked(reason: .instanceChanged))
+        // The owner deliberately releases this hold. When that attempt spends its key, the automatic retry is still due.
+        _ = try await fake.copy.queue.release(id)
+        fake.verdict = { _ in .blocked(reason: .keySpent) }
+        _ = try await fake.copy.queue.drain()
+        fake.verdict = { _ in .accepted }
+        await store.holdDrains(false)
+        await store.requestDrain()
+        await store.drained()
+        #expect(fake.writes.first?.verdict == .accepted)
+        await store.close()
+    }
+
     /// A write left on a spent key by an earlier run is released when the store starts, before any sign-in.
     @Test(.timeLimit(.minutes(1)))
     func aWriteLeftOnASpentKeyIsReleasedWhenTheStoreStarts() async throws {
