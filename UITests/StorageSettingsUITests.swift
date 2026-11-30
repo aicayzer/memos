@@ -10,15 +10,18 @@ final class StorageSettingsUITests: XCTestCase {
     private struct Scene {
         let preview: String
         let name: String
-        /// Opens the storage menu before the screenshot.
-        var opensMenu = false
+        /// Opens a menu before the screenshot: which of the tab's menus, and an item it holds.
+        var menu: (popup: Int, item: String)?
+        var opensMenu: Bool { menu != nil }
     }
 
     private static let scenes = [
-        Scene(preview: "inside", name: "Three choices", opensMenu: true),
+        Scene(preview: "inside", name: "Three choices", menu: (0, "As Markdown files")),
         Scene(preview: "inside", name: "Inside Memos"),
         Scene(preview: "markdown", name: "As Markdown files"),
         Scene(preview: "marfa", name: "In Marfa up to date"),
+        Scene(preview: "marfa", name: "Place menu", menu: (1, "Feed")),
+        Scene(preview: "tags", name: "Tags"),
         Scene(preview: "offline", name: "In Marfa offline with changes"),
         Scene(preview: "held", name: "In Marfa with held changes"),
         Scene(preview: "signin", name: "Sign In"),
@@ -69,11 +72,11 @@ final class StorageSettingsUITests: XCTestCase {
             XCTAssertTrue(tab.waitForExistence(timeout: 5), settings.debugDescription)
             tab.click()
             XCTAssertTrue(settings.staticTexts["Memo Storage"].waitForExistence(timeout: 5), settings.debugDescription)
-            if scene.opensMenu {
-                let popup = settings.popUpButtons.firstMatch
+            if let menu = scene.menu {
+                let popup = settings.popUpButtons.element(boundBy: menu.popup)
                 XCTAssertTrue(popup.waitForExistence(timeout: 5), settings.debugDescription)
                 popup.click()
-                XCTAssertTrue(app.menuItems["As Markdown files"].waitForExistence(timeout: 5), app.debugDescription)
+                XCTAssertTrue(app.menuItems[menu.item].waitForExistence(timeout: 5), app.debugDescription)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(1.5))
             let image = scene.opensMenu ? try XCTAttachment(image: croppedScreen(to: settings.frame)) : XCTAttachment(screenshot: settings.screenshot())
