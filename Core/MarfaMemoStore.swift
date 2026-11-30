@@ -506,7 +506,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         let id = try await queueCreate(markdown, favorite: favorite, createdAt: createdAt)
         observed[id] = markdown
         requestDrain()
-        return try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        let memo = try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        await refreshUnsent()
+        return memo
     }
 
     /// Queues a new memo, under a new ID unless `id` names one, with its title, its creation date as `occurred_at`,
@@ -581,7 +583,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         try await attach(added, to: id)
         observed[id] = markdown
         requestDrain()
-        return try await queuedMemo(id, markdown: markdown, favorite: current.favorite)
+        let memo = try await queuedMemo(id, markdown: markdown, favorite: current.favorite)
+        await refreshUnsent()
+        return memo
     }
 
     func setFavorite(_ id: Memo.ID, _ favorite: Bool) async throws -> Memo {
@@ -608,7 +612,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if favorite, !tagged { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: id.marfaID) }
         if !favorite, tagged { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: id.marfaID) }
         requestDrain()
-        return try await queuedMemo(id, markdown: item.properties["body"]?.string ?? "", favorite: favorite)
+        let memo = try await queuedMemo(id, markdown: item.properties["body"]?.string ?? "", favorite: favorite)
+        await refreshUnsent()
+        return memo
     }
 
     func delete(_ id: Memo.ID) async throws {
@@ -628,6 +634,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         _ = try await copy.items.delete(id.marfaID)
         observed[id] = nil
         requestDrain()
+        await refreshUnsent()
     }
 
     private func writable() throws {
@@ -797,7 +804,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         observed[refused.memo.id] = nil
         observed[id] = markdown
         requestDrain()
-        return try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        let memo = try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        await refreshUnsent()
+        return memo
     }
 
     /// Lets go of writes, each before any it depends on: a refused write is discarded, and a held one withdrawn,
@@ -988,6 +997,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }
         // A drain since the read, such as the follow's own, leaves its answers for the next read.
         _ = try? await copy.queue.forgetAnswered(ids: writes.map(\.id))
+        await refreshUnsent()
         return (problems, told)
     }
 
@@ -1015,6 +1025,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     /// Counts the queue: every write Marfa hasn't taken, those that can still go, and those that can't, by why.
+    /// `status` reads this cache, so a method that changes the queue awaits this before it returns. The follow
+    /// refreshes too, once the copy reports the change, and that report can arrive after the method has returned.
     private func refreshUnsent() async {
         guard let all = try? await copy.queue.all() else { return }
         let writes = all.filter { !lettingGo.contains($0.id) }
@@ -1125,11 +1137,15 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// conversion is committed.
     func bring(_ memo: Memo, base: String?) async throws -> Brought {
         guard memo.id.isVersion7, let item = try await held(memo.id), let current = self.memo(of: item) else {
-            return .created(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt))
+            let id = try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt)
+            await refreshUnsent()
+            return .created(id)
         }
         switch TextRule.decide(here: memo.markdown, there: current.markdown, base: base) {
         case .keepApart:
-            return .keptBoth(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt))
+            let id = try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt)
+            await refreshUnsent()
+            return .keptBoth(id)
         case .nothing:
             return .keptMarfa
         case .write:
@@ -1138,6 +1154,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if memo.favorite, !current.favorite { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: memo.id.marfaID) }
         if !memo.favorite, current.favorite { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: memo.id.marfaID) }
         try await attach(ImageReference.references(in: memo.markdown), to: memo.id)
+        await refreshUnsent()
         return .updated
     }
 
