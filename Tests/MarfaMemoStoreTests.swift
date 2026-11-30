@@ -1034,6 +1034,69 @@ final class Flag: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
+    /// The newer refresh's first count read fails and publishes nothing. Its next read is held before
+    /// it publishes. The older create waits. Both then count 2, and both texts stay queued.
+    @Test func anOlderCreateWaitsWhenTheNewerReadFails() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let pause = QueuedPause()
+        let notice = WaitNotice()
+        let failNext = Mutex(true)
+        defer { pause.releaseAll() }
+        await store.setRefreshPause { await pause.pause() }
+        // Hop off the store: this runs before the wait suspends.
+        await store.setRefreshWaiting { Task { notice.waiting() } }
+
+        let older = Task { () -> MarfaStatus in
+            defer { notice.returned() }
+            _ = try await store.create(markdown: "First\n")
+            return await store.status()
+        }
+        await pause.untilParked(0)
+        // The next count read is the newer refresh's first try.
+        await store.setRefreshCountFailure {
+            let fail = failNext.withLock { flag -> Bool in
+                defer { flag = false }
+                return flag
+            }
+            if fail { throw FailedCountRead() }
+        }
+        let newer = Task { () -> MarfaStatus in
+            _ = try await store.create(markdown: "Second\n")
+            return await store.status()
+        }
+        await pause.untilParked(1)
+
+        async let decided = notice.untilDecided()
+        pause.release(0)
+        let waiting = await decided
+        let during = await store.status()
+        #expect(waiting)
+        #expect(during.unsent == 0)
+        #expect(during.waiting == 0)
+
+        pause.release(1)
+        let olderStatus = try await older.value
+        let newerStatus = try await newer.value
+        #expect(olderStatus.unsent == 2)
+        #expect(olderStatus.waiting == 2)
+        #expect(newerStatus.unsent == 2)
+        #expect(newerStatus.waiting == 2)
+        let status = await store.status()
+        #expect(status.unsent == 2)
+        #expect(status.waiting == 2)
+        let queued = try await store.copy.queue.all()
+        #expect(queued.contains { Self.body(of: $0) == "First\n" })
+        #expect(queued.contains { Self.body(of: $0) == "Second\n" })
+        await store.setRefreshPause(nil)
+        await store.setRefreshWaiting(nil)
+        await store.setRefreshCountFailure(nil)
+        await store.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+
     /// The follow is not started. The fake copy refuses the image, the create throws, and the queued text still counts.
     @Test func aCreateWhoseImageCantBeAttachedStillCounts() async throws {
         let png = MarfaFixture.png(4)
@@ -1262,6 +1325,8 @@ final class Flag: Sendable {
         #expect(MarfaAccount.KeychainUnreadable(underlying: MarfaFixture.offline).errorDescription?.contains("Unlock the keychain") == true)
     }
 }
+
+private struct FailedCountRead: Error {}
 
 /// The first caller waits until `resume()`. Later callers return at once.
 private final class RefreshHold: Sendable {

@@ -111,8 +111,8 @@ struct MarfaStatus: Equatable, Sendable {
     }
 }
 
-/// One generation settles when it publishes, or when its queue read fails while it is still the latest.
-/// An older refresh waits here, so the store suspends and the newer refresh can run.
+/// One generation settles when it publishes. An older refresh waits here, so the store suspends
+/// and the newer refresh can run.
 private final class RefreshGate: Sendable {
     private struct Waiter {
         var generation: Int
@@ -199,11 +199,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var favoriteNotSaved: [String: Bool] = [:]
     /// Nil in the app. A test holds a refresh here once that refresh has read the queue.
     private var refreshPause: (@Sendable () async -> Void)?
+    /// Nil in the app. A test throws from here to fail a count read.
+    private var refreshCountFailure: (@Sendable () throws -> Void)?
     /// Nil in the app. Called once a superseded refresh is waiting. A caller hops before touching the store.
     private var refreshWaiting: (@Sendable () -> Void)?
     /// The newest refresh. An older one publishes nothing once this has moved on.
     private var refreshGeneration = 0
-    /// Settles a refresh that published, or that gave up after a failed queue read.
+    /// Settles a refresh once it has published.
     private let refreshGate = RefreshGate()
     /// Set while the copy holds another tier than the place's, until a fill for the place ends.
     private var restoring = false
@@ -1078,6 +1080,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         refreshPause = pause
     }
 
+    /// Sets the test failure for a count read. Nil in the app.
+    func setRefreshCountFailure(_ failure: (@Sendable () throws -> Void)?) {
+        refreshCountFailure = failure
+    }
+
     /// Sets the test notice for a superseded refresh that is waiting. Nil in the app.
     func setRefreshWaiting(_ waiting: (@Sendable () -> Void)?) {
         refreshWaiting = waiting
@@ -1087,15 +1094,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// `status` reads this cache, so a method that changes the queue awaits this before it returns. The follow
     /// refreshes too, once the copy reports the change, and that report can arrive after the method has returned.
     /// A refresh publishes only while it is still the latest. An older one waits for that publish, then writes nothing.
+    /// A failed read tries this generation again and publishes nothing.
     private func refreshUnsent() async {
         refreshGeneration += 1
         let generation = refreshGeneration
-        let all = try? await copy.queue.all()
+        guard let all = await queueForCount(generation) else { return }
         if let refreshPause { await refreshPause() }
-        guard let all else {
-            await deferToNewer(generation)
-            return
-        }
         guard generation == refreshGeneration else {
             await deferToNewer(generation)
             return
@@ -1133,13 +1137,24 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         refreshGate.settle(generation)
     }
 
-    /// Publishes nothing. Waits until a newer refresh publishes, unless this read failed and it is still the latest:
-    /// that one settles so a refresh waiting on it does not hang.
-    private func deferToNewer(_ generation: Int) async {
-        guard generation != refreshGeneration else {
-            refreshGate.settle(generation)
-            return
+    /// The queue for this generation. A failed read tries again; a newer refresh ends it.
+    private func queueForCount(_ generation: Int) async -> [QueuedWrite]? {
+        while generation == refreshGeneration {
+            do {
+                if let refreshCountFailure { try refreshCountFailure() }
+                return try await copy.queue.all()
+            } catch {
+                guard generation == refreshGeneration else { break }
+                // Lets another refresh start before this generation reads again.
+                await Task.yield()
+            }
         }
+        await deferToNewer(generation)
+        return nil
+    }
+
+    /// Publishes nothing. Waits until a newer refresh has published.
+    private func deferToNewer(_ generation: Int) async {
         await refreshGate.wait(after: generation, onWait: refreshWaiting)
     }
 
