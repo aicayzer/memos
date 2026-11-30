@@ -51,6 +51,8 @@ actor LibraryStore: MemoStore, ImageStore {
     typealias Connector = @Sendable (MarfaPlace) async throws -> Server?
     /// Fills a new working copy from the server before memos are moved in. Tests stand in for the server here.
     typealias Filler = @Sendable (MarfaMemoStore) async throws -> Void
+    /// Fills the working copy again for another tier. Tests stand in for the server here.
+    typealias Refiller = @Sendable (MarfaMemoStore, MarfaPlace.Tier) async throws -> Void
     /// Removes a working copy, losing exactly the unsent writes confirmed. Tests run other work during it here.
     typealias Remover = @Sendable (URL, UnsentWrites) async throws -> Void
     /// Opens the Marfa store over its working copy. Tests stand in for the copy here.
@@ -60,6 +62,7 @@ actor LibraryStore: MemoStore, ImageStore {
     private let useSecurityScope: Bool
     private let connect: Connector
     private let fill: Filler
+    private let refill: Refiller
     private let removeCopy: Remover
     private let openStore: Opener
     private var root: URL { originalFile.deletingLastPathComponent() }
@@ -72,6 +75,8 @@ actor LibraryStore: MemoStore, ImageStore {
     private var opening: Task<MarfaMemoStore, Error>?
     /// Set while signing out of Marfa without copying, until the manifest no longer names the copy being removed.
     private var leaving = false
+    /// Set while another place for the memos is being filled, so a second change waits for the first.
+    private var placing = false
     /// Memos a move out of Marfa recreated from lost text, old ID to new, until the app takes them.
     private var recreated: [Memo.ID: Memo.ID] = [:]
     /// Some volumes keep coarse timestamps, so two writes in one tick can leave a file looking unchanged. A
@@ -124,6 +129,7 @@ actor LibraryStore: MemoStore, ImageStore {
 
     init(fileURL: URL, useSecurityScope: Bool = true, settleTime: Duration = .seconds(3), connect: @escaping Connector = { _ in nil },
          fill: @escaping Filler = { try await $0.fill() },
+         refill: @escaping Refiller = { try await $0.refill(tier: $1) },
          remove: @escaping Remover = { try await WorkingCopy.remove(store: $0, confirming: $1) },
          open: @escaping Opener = { try await MarfaMemoStore.open(place: $0, server: $1, cache: $2) }) {
         originalFile = fileURL
@@ -131,6 +137,7 @@ actor LibraryStore: MemoStore, ImageStore {
         self.settleTime = settleTime
         self.connect = connect
         self.fill = fill
+        self.refill = refill
         removeCopy = remove
         openStore = open
     }
@@ -214,6 +221,81 @@ actor LibraryStore: MemoStore, ImageStore {
         await store.close()
     }
 
+    /// Opens the copy with the new sign-in, which sends the writes that waited for it.
+    func signedIn() async {
+        await reconnectMarfa()
+        _ = try? await marfaStore()
+    }
+
+    /// Lets go of the refused or held changes to tags and images that Settings has shown.
+    func letGoOfShownMarfaChanges(_ ids: Set<String>) async {
+        guard let store = try? await marfaStore() else { return }
+        await store.letGoOfShown(ids)
+    }
+
+    /// Sets the tags new memos get. Memos already there keep theirs. The tags are validated as when moving in.
+    func setNewMemoTags(_ tags: [String]) throws -> StorageStatus {
+        try MarfaPlace.check(tags: tags)
+        return try locked {
+            var location = try committed()
+            guard let old = location.marfa else { throw Self.notInMarfa }
+            var place = old
+            place.tags = tags
+            location.marfa = place
+            try JSONEncoder().encode(location).write(to: manifestURL, options: .atomic)
+            if let marfa, marfa.place == old { marfa.adopt(place) }
+            return statusOf(location)
+        }
+    }
+
+    /// Chooses whether the memos shown, and new ones, are the Library's or the Feed's. Nothing moves in Marfa: the
+    /// copy is filled again for the other tier with the hydration it was made with, which keeps every queued write,
+    /// so a memo with text still on its way stays in the queue and reaches Marfa where it is. Only then do the
+    /// manifest and the store take the new place, together. Where the copy can't be filled, nothing changes, and a
+    /// fill that fails partway is filled for the place again. Choosing the place the memos are already in fills a copy
+    /// left holding another.
+    func setPlace(_ tier: MarfaPlace.Tier) async throws -> StorageStatus {
+        guard !placing else { throw StorageError.invalid("Memos is already changing where memos are kept. Try again when it finishes.") }
+        placing = true
+        defer { placing = false }
+        guard let store = try await marfaStore() else { throw Self.notInMarfa }
+        let old = store.place
+        guard try locked({ try committed() }).marfa == old else { throw StorageError.changedDuringConversion }
+        guard old.tier != tier else {
+            try await store.repair()
+            return try status()
+        }
+        do {
+            try await refill(store, tier)
+        } catch {
+            await store.restore()
+            throw error
+        }
+        let status: StorageStatus
+        do {
+            status = try locked {
+                var location = try committed()
+                // Tags may have changed meanwhile, and stay as they now are.
+                guard var place = location.marfa, place.store == old.store, place.tier == old.tier else {
+                    throw StorageError.changedDuringConversion
+                }
+                place.tier = tier
+                location.marfa = place
+                try JSONEncoder().encode(location).write(to: manifestURL, options: .atomic)
+                store.adopt(place)
+                return statusOf(location)
+            }
+        } catch {
+            // The copy was filled for the new tier but the place didn't change, so put it back.
+            do { try await refill(store, old.tier) } catch { await store.restore() }
+            throw error
+        }
+        await store.placeChanged()
+        return status
+    }
+
+    private static let notInMarfa = StorageError.invalid("Your memos aren't in Marfa.")
+
     /// Memos recreated from text Marfa didn't keep, because they were deleted there, old ID to new, so the app
     /// can follow them. Each is told once.
     func takeRecreated() async -> [Memo.ID: Memo.ID] {
@@ -284,9 +366,10 @@ actor LibraryStore: MemoStore, ImageStore {
     /// Moves every memo into a new working copy of a person's Marfa, filled from the server first, then reads
     /// them back and compares them, images included, before switching. A memo Marfa holds is reconciled by
     /// `TextRule`; every other memo gets a new ID; items already there stay and show as memos. The current files
-    /// stay as the recovery copy.
+    /// stay as the recovery copy. `progress` is told how many memos are in so far, out of how many.
     func convertToMarfa(server: String, tier: MarfaPlace.Tier = MarfaPlace.defaultTier,
-                        tags: [String] = MarfaPlace.defaultTags) async throws -> MarfaMove {
+                        tags: [String] = MarfaPlace.defaultTags,
+                        progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) async throws -> MarfaMove {
         try MarfaPlace.check(tags: tags)
         let (source, sourceEntries, fingerprint, images) = try locked {
             guard try committed().marfa == nil else { throw StorageError.invalid("Your memos are already in Marfa.") }
@@ -328,8 +411,10 @@ actor LibraryStore: MemoStore, ImageStore {
             // Oldest first, so the order by last change survives every memo being written now.
             let ordered = sourceEntries.map(\.memo).sorted { ($0.updatedAt, $0.createdAt, $0.id.uuidString) < ($1.updatedAt, $1.createdAt, $1.id.uuidString) }
             var brought: [(memo: Memo, as: MarfaMemoStore.Brought)] = []
+            progress?(0, ordered.count)
             for memo in ordered {
                 brought.append((memo, try await store.bring(memo, base: bases[memo.id])))
+                progress?(brought.count, ordered.count)
             }
             // Memos only in Marfa stay and show alongside, so only this Mac's memos are compared.
             for (memo, outcome) in brought {

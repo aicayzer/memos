@@ -40,6 +40,10 @@ final class AppModel {
     var storageStatus: StorageStatus?
     var marfaStatus: MarfaStatus?
     var convertingStorage = false
+    /// How many memos a move into Marfa has brought in, while it runs.
+    var marfaMove: MarfaMoveProgress?
+    /// The name the person gave themselves in Marfa, once Marfa has told it.
+    var marfaOwnerName: String?
     var storageError: String?
     var spotlightError: String?
     var storageNotice: String?

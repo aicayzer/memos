@@ -11,17 +11,19 @@ struct SettingsView: View {
     @State private var adding: ShortcutRow?
     @State private var hovered: ShortcutRow.ID?
 
+    private static let tabHeight: CGFloat = 560
+
     private var hasShortcut: Bool { globalShortcut != nil }
 
     var body: some View {
         TabView {
-            Tab("General", systemImage: "gearshape") { general }
-            Tab("Appearance", systemImage: "paintbrush") { appearance }
+            Tab("General", systemImage: "gearshape") { general.frame(height: Self.tabHeight) }
+            Tab("Appearance", systemImage: "paintbrush") { appearance.frame(height: Self.tabHeight) }
             Tab("Storage", systemImage: "externaldrive") { storage }
-            Tab("Shortcuts", systemImage: "keyboard") { shortcuts }
-            Tab("About", systemImage: "info.circle") { about }
+            Tab("Shortcuts", systemImage: "keyboard") { shortcuts.frame(height: Self.tabHeight) }
+            Tab("About", systemImage: "info.circle") { about.frame(height: Self.tabHeight) }
         }
-        .frame(width: 460, height: 560)
+        .frame(width: 460)
         .tint(model.accentColor)
         // Otherwise the always-on-top memo window covers it.
         .background(WindowReader {
@@ -265,8 +267,11 @@ struct SettingsView: View {
     }
 
     private var storage: some View {
+        // The window takes this tab's own height, which changes with what Storage has to say.
         Form { StorageSettingsView() }
             .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var shortcuts: some View {

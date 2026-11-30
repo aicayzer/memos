@@ -36,12 +36,24 @@ enum MarfaFixture {
     static func date(_ text: String) throws -> Date { try Date(text, strategy: .iso8601) }
 
     /// A store over a fake copy that drains as if a server were there.
-    static func store(items: [Item] = [], place: MarfaPlace = place()) async throws -> (MarfaMemoStore, FakeCopy, URL) {
+    static func store(items: [Item] = [], place: MarfaPlace = place(),
+                      calls: MarfaMemoStore.CopyCalls = .copy) async throws -> (MarfaMemoStore, FakeCopy, URL) {
         let fake = WorkingCopy.fake(items: items, itemTypes: [try await noteType()])
         let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
-        let store = try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
+        let store = try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true, calls: calls)
         await store.start()
         return (store, fake, cache)
+    }
+
+    /// The fake copy can't release a write (`queue.release` is unsupported), so this stands in for the copy's
+    /// release, recording each reason. The write stays as the fake answered it, so it proves the call, not a send.
+    static func releasing(into released: Releases = Releases()) -> MarfaMemoStore.CopyCalls {
+        var calls = MarfaMemoStore.CopyCalls.copy
+        calls.release = { _, reason in
+            released.add(reason)
+            return 1
+        }
+        return calls
     }
 
     static let offline = MarfaError.noConnection(message: "The server can't be reached.")
@@ -49,6 +61,13 @@ enum MarfaFixture {
     static let gone = Refusal(reason: "not_found", code: "not_found", message: "The item is in the bin.", trashed: true)
 
     static func png(_ tail: UInt8) -> Data { Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, tail, 2, 3]) }
+}
+
+/// The reasons a stand-in release was asked for, in order, from any thread.
+final class Releases: Sendable {
+    private let value = Mutex<[BlockedReason]>([])
+    func add(_ reason: BlockedReason) { value.withLock { $0.append(reason) } }
+    var reasons: [BlockedReason] { value.withLock { $0 } }
 }
 
 /// Answers whether something has happened yet, from any thread.
@@ -671,16 +690,17 @@ final class Flag: Sendable {
 
     /// A change that stays in the queue because Marfa refused it, holds it back for a reason only a release clears, or
     /// waits for the person to sign in again is counted by why, with the changes waiting behind it, and said in words.
+    /// One on a spent key is none of these: Memos releases it at once, so it is not counted as stuck.
     @Test(.timeLimit(.minutes(1)), arguments: [
-        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["2 changes can't be sent: Marfa didn't accept them."]),
-        (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes can't be sent: Marfa is holding them back."]),
+        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."]),
+        (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."]),
         // The edit behind a dead create is refused unsent, and kept as a memo of its own.
-        (.dead, [.heldBack: 1], ["1 change can't be sent: Marfa is holding it back."]),
-        (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes wait for you to sign in again."]),
+        (.dead, [.heldBack: 1], ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."]),
+        (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes are waiting. Sign in again to send them."]),
         (.blocked(reason: .keySpent), [:], []),
     ])
     func changesThatCantBeSentAreCountedByWhy(create: Verdict, stuck: [MarfaStatus.Stuck: Int], lines: [String]) async throws {
-        let (store, fake, cache) = try await MarfaFixture.store()
+        let (store, fake, cache) = try await MarfaFixture.store(calls: MarfaFixture.releasing())
         defer { try? FileManager.default.removeItem(at: cache) }
         fake.verdict = { _ in nil }
         let memo = try await store.create(markdown: "Not sent\n")
@@ -702,14 +722,14 @@ final class Flag: Sendable {
             MarfaStatus(connection: .following, unsent: 0, problem: nil, stuck: stuck).stuckLines
         }
         #expect(lines([:]).isEmpty)
-        #expect(lines([.refused: 1]) == ["1 change can't be sent: Marfa didn't accept it."])
-        #expect(lines([.refused: 2]) == ["2 changes can't be sent: Marfa didn't accept them."])
-        #expect(lines([.heldBack: 1]) == ["1 change can't be sent: Marfa is holding it back."])
-        #expect(lines([.heldBack: 3]) == ["3 changes can't be sent: Marfa is holding them back."])
-        #expect(lines([.signIn: 1]) == ["1 change waits for you to sign in again."])
-        #expect(lines([.signIn: 2]) == ["2 changes wait for you to sign in again."])
+        #expect(lines([.refused: 1]) == ["Marfa didn't accept 1 change. Its memo stays on this Mac, marked as not sent, and is sent again when you change it."])
+        #expect(lines([.refused: 2]) == ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."])
+        #expect(lines([.heldBack: 1]) == ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."])
+        #expect(lines([.heldBack: 3]) == ["3 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."])
+        #expect(lines([.signIn: 1]) == ["1 change is waiting. Sign in again to send it."])
+        #expect(lines([.signIn: 2]) == ["2 changes are waiting. Sign in again to send them."])
         #expect(lines([.signIn: 1, .refused: 2, .heldBack: 0])
-            == ["2 changes can't be sent: Marfa didn't accept them.", "1 change waits for you to sign in again."])
+            == ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them.", "1 change is waiting. Sign in again to send it."])
     }
 
     private static func body(of write: QueuedWrite) -> String? { write.body["properties"]?.object?["body"]?.string }
@@ -718,7 +738,7 @@ final class Flag: Sendable {
     @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.credentialRefused, .keySpent])
     func anEditWaitingOnTheKeyStaysTheMemosText(reason: BlockedReason) async throws {
         let seeded = MarfaFixture.item("Seeded\n")
-        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded], calls: MarfaFixture.releasing())
         defer { try? FileManager.default.removeItem(at: cache) }
         let id = try #require(UUID(uuidString: seeded.id))
         _ = try #require(try await store.get(id))
@@ -728,6 +748,61 @@ final class Flag: Sendable {
         await store.requestDrain()
         await store.drained()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
+    }
+
+    /// A spent key holds an answer that applied none of the write (`queue-and-verdicts/release-fresh-key`), so the
+    /// store releases the write as soon as a drain answers it so, with no sign-in, and drains again. Until the drain
+    /// sends it, it counts as a change that can still go, not as one waiting for a sign-in.
+    @Test(.timeLimit(.minutes(1)))
+    func aWriteOnASpentKeyIsReleasedAtOnceAndDrainedAgain() async throws {
+        let released = Releases()
+        let (store, fake, cache) = try await MarfaFixture.store(calls: MarfaFixture.releasing(into: released))
+        defer { try? FileManager.default.removeItem(at: cache) }
+        // A write the fake leaves unanswered until the release, so its answer shows a drain ran after the release.
+        fake.verdict = { write in
+            switch Self.body(of: write) {
+            case "On a spent key\n": .blocked(reason: .keySpent)
+            case "Sent after the release\n": released.reasons.isEmpty ? nil : .accepted
+            default: .accepted
+            }
+        }
+        _ = try await store.create(markdown: "Sent after the release\n")
+        await store.drained()
+        #expect(released.reasons.isEmpty)
+
+        _ = try await store.create(markdown: "On a spent key\n")
+        await store.drained()
+        #expect(released.reasons == [.keySpent])
+        #expect(fake.writes.first { Self.body(of: $0) == "Sent after the release\n" }?.verdict == .accepted)
+        let status = await store.status()
+        #expect(status.stuck.isEmpty)
+        #expect(status.stuckLines.isEmpty)
+        #expect(status.waiting == 1)
+        #expect(status.connection != .needsSignIn)
+
+        // The fake can't release, so the write is still on its spent key; it is not released twice while the store is open.
+        await store.requestDrain()
+        await store.drained()
+        #expect(released.reasons == [.keySpent])
+    }
+
+    /// A write left on a spent key by an earlier run is released when the store starts, before any sign-in.
+    @Test(.timeLimit(.minutes(1)))
+    func aWriteLeftOnASpentKeyIsReleasedWhenTheStoreStarts() async throws {
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        fake.verdict = { _ in .blocked(reason: .keySpent) }
+        _ = try await fake.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string("Written before\n")],
+                                                   tier: .library, id: UUID.v7().marfaID))
+        _ = try await fake.copy.queue.drain()
+        let released = Releases()
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true,
+                                       calls: MarfaFixture.releasing(into: released))
+        await store.start()
+        await store.drained()
+        #expect(released.reasons == [.keySpent])
+        #expect(await store.status().stuck.isEmpty)
     }
 
     /// An update returns the memo with the text it queued, so the app moves its baseline and the editor keeps what
@@ -974,6 +1049,46 @@ final class Flag: Sendable {
         #expect(try await store.textLeftBehind() == nil)
         #expect(try await store.allMemos().contains { $0.markdown == "Edited before the delete\n" })
         await store.thaw()
+    }
+
+    // MARK: Tags and images Marfa won't take
+
+    @Test func aRefusedFavoriteIsCountedApartShownAsNotSavedAndLetGoOnceShown() async throws {
+        let accepted = MarfaFixture.item("Accepted\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [accepted])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: accepted.id))
+        fake.verdict = { $0.kind == .addTag ? .refused(Refusal(reason: "validation", code: "invalid_tag", message: "Tags can't change.")) : .accepted }
+        _ = try await store.setFavorite(id, true)
+        await store.drained()
+        let status = await store.status()
+        #expect(status.stuck == [.tagsOrImages: 1])
+        #expect(status.stuckLines == ["Marfa didn't accept 1 change to a memo's tags or images."])
+        #expect(try await store.get(id)?.favorite == false)
+        #expect(await store.notSent(id) == "Marfa didn't accept the change to this memo's favorite.")
+
+        await store.letGoOfShown(status.letGoOnceShown)
+        #expect(await store.status().stuck.isEmpty)
+        #expect(await store.status().letGoOnceShown.isEmpty)
+        #expect(try await fake.copy.queue.all().isEmpty)
+        #expect(await store.notSent(id) == nil)
+    }
+
+    @Test func aHeldFavoriteShowsWhatMarfaHolds() async throws {
+        let accepted = MarfaFixture.item("Accepted\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [accepted])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: accepted.id))
+        fake.verdict = { $0.kind == .addTag ? .blocked(reason: .failingAlone) : .accepted }
+        _ = try await store.setFavorite(id, true)
+        await store.drained()
+        #expect(await store.status().stuck == [.tagsOrImages: 1])
+        #expect(try await store.get(id)?.favorite == false)
+        #expect(try await store.list(matching: nil).first?.favorite == false)
+
+        await store.letGoOfShown(await store.status().letGoOnceShown)
+        #expect(await store.status().stuck.isEmpty)
+        #expect(try await store.get(id)?.favorite == false)
     }
 
     /// Memos keeps notes, and only notes: the place names no type, and the grant asks for no other.
