@@ -481,11 +481,12 @@ final class OutcomeBox: Sendable {
 
     /// A library in Marfa over `fake`, with one memo Marfa took, `Seeded`, and an edit to it, `Typed here`, that
     /// Marfa answered `held`.
-    private func libraryWithAHeldEdit(_ held: Verdict, root: URL) async throws -> (LibraryStore, MarfaMemoStore, FakeCopy, Memo.ID) {
+    private func libraryWithAHeldEdit(_ held: Verdict, root: URL, calls: MarfaMemoStore.CopyCalls = .copy) async throws
+        -> (LibraryStore, MarfaMemoStore, FakeCopy, Memo.ID) {
         let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
         fake.verdict = { write in write.kind == .updateItem ? held : .accepted }
         let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
-            try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
+            try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true, calls: calls)
         })
         _ = try await store.convertToMarfa(server: Self.server)
         let marfa = try #require(try await store.marfaStore())
@@ -531,6 +532,29 @@ final class OutcomeBox: Sendable {
             _ = try await store.convert(toMarkdown: false)
         } throws: { error in
             error.localizedDescription == "A change to “Typed here” can't be sent until you sign in to Marfa again. Sign in again, then move your memos. Storage has not changed."
+        }
+        #expect(try await store.status().mode == .marfa)
+    }
+
+    /// A text on a spent key is released without a sign-in, so the move out that finds it unsent stops as for any text
+    /// Marfa may still take, and asks for no sign-in.
+    @Test(.timeLimit(.minutes(1)))
+    func anEditOnASpentKeyForAMemoArchivedElsewhereStopsTheMoveOutWithoutAskingForASignIn() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-spent-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let released = Releases()
+        let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .keySpent), root: root,
+                                                                       calls: MarfaFixture.releasing(into: released))
+        #expect(released.reasons == [.keySpent])
+        _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
+        await marfa.requestDrain()
+        await marfa.drained()
+
+        await #expect {
+            _ = try await store.convert(toMarkdown: false)
+        } throws: { error in
+            if case .changedDuringConversion? = error as? StorageError { true } else { false }
         }
         #expect(try await store.status().mode == .marfa)
     }

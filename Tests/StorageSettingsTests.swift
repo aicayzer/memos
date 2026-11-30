@@ -126,39 +126,45 @@ import Testing
         #expect(content.heldLines == ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."])
     }
 
-    /// A key spent by a contract change is sent again only under a fresh key, which Memos asks for after the next sign-in.
-    @Test func aChangeOnASpentKeyWaitsForASignInAndIsReleasedAfterIt() async throws {
+    /// A spent key holds an answer that applied none of the change, so Memos sends it again under a fresh key at once,
+    /// with no sign-in, and Settings never asks for one for it.
+    @Test func aChangeOnASpentKeyIsSentAgainWithoutASignIn() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "storage-spent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let noteType = try await MarfaFixture.noteType()
-        let released = Mutex<[BlockedReason]>([])
+        let released = Releases()
         let fakes = Mutex<[FakeCopy]>([])
-        let calls = MarfaMemoStore.CopyCalls(sliceTier: { _ in nil }, fill: { _, _, _ in }, release: { _, reason in
-            released.withLock { $0.append(reason) }
-            return 1
-        })
         let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
             let fake = WorkingCopy.fake(items: [], itemTypes: [noteType])
-            fake.verdict = { $0.kind == .createItem ? .blocked(reason: .keySpent) : .accepted }
+            // Left unanswered until the release, so its answer shows a drain ran after it.
+            fake.verdict = { write in
+                switch write.body["properties"]?.object?["body"]?.string {
+                case "On a spent key\n": .blocked(reason: .keySpent)
+                case "Sent after the release\n": released.reasons.isEmpty ? nil : .accepted
+                default: .accepted
+                }
+            }
             fakes.withLock { $0.append(fake) }
-            return try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true, calls: calls)
+            return try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true,
+                                      calls: MarfaFixture.releasing(into: released))
         })
         _ = try await library.convertToMarfa(server: "https://marfa.invalid")
+        let store = try #require(try await library.marfaStore())
+        _ = try await library.create(markdown: "Sent after the release\n")
+        await store.drained()
         _ = try await library.create(markdown: "On a spent key\n")
-        let first = try #require(try await library.marfaStore())
-        await first.drained()
-        let status = try #require(await library.marfaStatus())
-        #expect(status.stuck == [.signIn: 1])
-        let content = Self.content(status)
-        #expect(content.heldLines == ["1 change is waiting. Sign in again to send it."])
-        #expect(content.status?.needsSignIn == true)
-        #expect(released.withLock { $0 }.isEmpty)
+        await store.drained()
 
-        await library.signedIn()
-        #expect(released.withLock { $0 } == [.keySpent])
-        #expect(try await library.marfaStore() !== first)
-        #expect(fakes.withLock { $0.count } == 2)
+        #expect(released.reasons == [.keySpent])
+        let fake = try #require(fakes.withLock { $0.first })
+        #expect(fake.writes.first { $0.body["properties"]?.object?["body"]?.string == "Sent after the release\n" }?.verdict == .accepted)
+        let status = try #require(await library.marfaStatus())
+        #expect(status.stuck.isEmpty)
+        let content = Self.content(status)
+        #expect(content.heldLines.isEmpty)
+        #expect(content.status?.needsSignIn != true)
+        #expect(fakes.withLock { $0.count } == 1)
     }
 
     @Test func signingInAgainAlwaysStartsANewSignIn() {
