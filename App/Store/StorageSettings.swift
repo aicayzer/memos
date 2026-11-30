@@ -159,11 +159,21 @@ extension AppModel {
         await refreshStorage()
     }
 
-    /// After a new sign-in, the copy is opened again with it; queued changes are kept and sent.
+    /// After a new sign-in, the copy is opened again with it; queued changes are kept and sent, those on a spent key
+    /// each under a fresh one.
     func marfaSignedIn() async {
         guard let library = store as? LibraryStore else { return }
-        await library.reconnectMarfa()
+        await library.signedIn()
         marfaOwnerName = nil
+        storeChanged()
+        await refreshStorage()
+    }
+
+    /// Lets go of the refused or held changes to tags and images that Settings has shown, so each memo shows what
+    /// Marfa holds.
+    func letGoOfShownMarfaChanges(_ ids: Set<String>) async {
+        guard !ids.isEmpty, let library = store as? LibraryStore else { return }
+        await library.letGoOfShownMarfaChanges(ids)
         storeChanged()
         await refreshStorage()
     }
@@ -216,10 +226,9 @@ extension AppModel {
 struct StorageSettingsView: View {
     /// What a sign-in sheet is for.
     private struct SignInRequest: Identifiable {
-        enum Purpose { case move, again }
         let id = UUID()
         var address: String
-        var purpose: Purpose
+        var purpose: MarfaSignInSheet.Purpose
     }
 
     private struct PendingMove: Identifiable {
@@ -236,6 +245,8 @@ struct StorageSettingsView: View {
     @State private var signOut: PendingSignOut?
     @State private var chosenFolder: ChosenFolder?
     @State private var tags = ""
+    /// The tag and image changes the tab has shown as not accepted, let go of when it closes.
+    @State private var shownChanges: Set<String> = []
     @FocusState private var tagsFocused: Bool
 
     private var content: StorageContent {
@@ -297,7 +308,7 @@ struct StorageSettingsView: View {
             Text(pending.prompt.message)
         }
         .sheet(item: $signIn, onDismiss: signInDismissed) { request in
-            MarfaSignInSheet(address: request.address, editable: request.purpose == .move) { server in
+            MarfaSignInSheet(address: request.address, purpose: request.purpose) { server in
                 signedInTo = request.purpose == .move ? server : nil
                 if request.purpose == .again { Task { await model.marfaSignedIn() } }
             }
@@ -308,8 +319,14 @@ struct StorageSettingsView: View {
             #endif
             while !Task.isCancelled {
                 if !model.convertingStorage { await model.refreshStorage() }
+                if self.content.status != nil { shownChanges.formUnion(model.marfaStatus?.letGoOnceShown ?? []) }
                 try? await Task.sleep(for: .seconds(3))
             }
+        }
+        .onDisappear {
+            let shown = shownChanges
+            shownChanges = []
+            Task { await model.letGoOfShownMarfaChanges(shown) }
         }
     }
 
@@ -475,6 +492,9 @@ struct StorageSettingsView: View {
         ForEach(content.heldLines, id: \.self) { line in
             Text(line).font(.callout).foregroundStyle(.secondary)
         }
+        if let line = content.restoringLine {
+            Text(line).font(.callout).foregroundStyle(.secondary)
+        }
         if let problem = content.problem {
             Text(problem).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
@@ -521,6 +541,7 @@ struct StorageSettingsView: View {
         switch preview.dialog {
         case .none: break
         case .signIn: signIn = SignInRequest(address: "marfa.castell.example", purpose: .move)
+        case .signInAgain: signIn = SignInRequest(address: "marfa.castell.example", purpose: .again)
         case .move(let memos): move = PendingMove(server: URL(string: "https://marfa.castell.example")!, prompt: MovePrompt(memos: memos))
         case .signOut(let prompt): signOut = PendingSignOut(prompt: prompt, writes: nil)
         }

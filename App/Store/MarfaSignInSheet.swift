@@ -17,14 +17,17 @@ struct MarfaSignInSheet: View {
     @State private var deviceSignIn: DeviceSignIn?
     @State private var error: String?
     @State private var signing: Task<Void, Never>?
-    private let editable: Bool
+    private let purpose: Purpose
     private let signedIn: (URL) -> Void
 
-    init(address: String, editable: Bool, signedIn: @escaping (URL) -> Void) {
+    init(address: String, purpose: Purpose, signedIn: @escaping (URL) -> Void) {
         _text = State(initialValue: address)
-        self.editable = editable
+        self.purpose = purpose
         self.signedIn = signedIn
     }
+
+    /// Signing in again keeps the address of the Marfa the memos are in.
+    private var editable: Bool { purpose == .move }
 
     private var server: URL? { MarfaAccount.address(from: text) }
 
@@ -131,7 +134,24 @@ struct MarfaSignInSheet: View {
         check = (address, answered ? .found : .unanswered)
     }
 
-    /// Signs in, or goes straight on when a sign-in that allows everything Memos asks for is already kept.
+    /// What a sign-in is for: moving the memos into Marfa, or signing in again after Marfa refused the sign-in kept.
+    enum Purpose {
+        case move, again
+    }
+
+    /// How a sign-in goes: a code typed on another device, the server's page in a browser, or the sign-in already kept.
+    enum Step: Equatable {
+        case code, browser, kept
+    }
+
+    /// Signing in again never goes on with the sign-in kept, since Marfa refused it.
+    static func step(withCode: Bool, purpose: Purpose, signedIn: () throws -> Bool) rethrows -> Step {
+        if withCode { return .code }
+        guard purpose == .move else { return .browser }
+        return try signedIn() ? .kept : .browser
+    }
+
+    /// Signs in, or, when moving in, goes straight on when a sign-in that allows everything Memos asks for is already kept.
     private func begin(withCode: Bool) {
         guard let url = server, !working else { return }
         working = true
@@ -143,12 +163,15 @@ struct MarfaSignInSheet: View {
             }
             do {
                 var credential: Credential?
-                if withCode {
+                switch try Self.step(withCode: withCode, purpose: purpose, signedIn: { try MarfaAccount.isSignedIn(server: url) }) {
+                case .code:
                     let sign = try await MarfaAccount.startDeviceSignIn(server: url)
                     deviceSignIn = sign
                     credential = try await sign.credential()
-                } else if try !MarfaAccount.isSignedIn(server: url) {
+                case .browser:
                     credential = try await MarfaAccount.signIn(server: url)
+                case .kept:
+                    break
                 }
                 // The scopes the sign-in returned, not whatever the keychain holds.
                 if let credential, !MarfaAccount.isGranted(credential) {

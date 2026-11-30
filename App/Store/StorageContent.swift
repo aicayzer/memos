@@ -43,6 +43,7 @@ struct StorageContent: Equatable {
     var storageFooter: String
     /// One quiet line for each reason a change can't be sent.
     var heldLines: [String]
+    var restoringLine: String?
     var problem: String?
     var place: Place?
     var moving: MarfaMoveProgress?
@@ -65,11 +66,12 @@ struct StorageContent: Equatable {
         let showsStatus = mode == .marfa && move == nil
         status = showsStatus ? Self.status(of: marfa) : nil
         heldLines = showsStatus ? marfa?.stuckLines ?? [] : []
+        restoringLine = showsStatus ? marfa.flatMap(Self.restoringLine(of:)) : nil
         problem = showsStatus ? marfa?.problem : nil
         if move != nil {
             storageFooter = "Each memo is checked after it arrives."
         } else if showsStatus {
-            storageFooter = marfa?.connection == .offline && Self.pending(marfa) > 0
+            storageFooter = marfa?.connection == .offline && (marfa?.waiting ?? 0) > 0
                 ? "Your changes are safe on this Mac and send when Marfa answers."
                 : "Memos keeps a copy on this Mac, so it works offline."
         } else {
@@ -81,31 +83,46 @@ struct StorageContent: Equatable {
         }
     }
 
-    /// The changes that are waiting for Marfa to answer. Changes that can't be sent whatever Marfa does are counted
-    /// by their own lines.
-    static func pending(_ marfa: MarfaStatus?) -> Int {
-        guard let marfa else { return 0 }
-        let held = (marfa.stuck[.heldBack] ?? 0) + (marfa.stuck[.signIn] ?? 0)
-        return max(0, marfa.unsent - held)
-    }
-
     private static func status(of marfa: MarfaStatus?) -> Status {
         guard let marfa else { return Status(text: "Connecting…") }
-        let waiting = pending(marfa)
+        let waiting = marfa.waiting
         let held = marfa.stuck.values.reduce(0, +)
+        let forSignIn = marfa.stuck[.signIn] ?? 0
         let changes = waiting == 1 ? "1 change" : "\(waiting) changes"
+        var status: Status
         switch marfa.connection {
-        case .following:
-            if held > 0 { return Status(text: "\(held == 1 ? "1 change" : "\(held) changes") not sent", light: .orange) }
-            return waiting == 0 ? Status(text: "Up to date", light: .green) : Status(text: "Sending \(changes)…")
-        case .connecting:
-            return Status(text: "Connecting…")
+        case .following, .connecting:
+            if held > 0 {
+                status = Status(text: "\(held == 1 ? "1 change" : "\(held) changes") not sent", light: .orange)
+            } else if let tier = marfa.restoring {
+                status = Status(text: "Getting your \(tier.rawValue) from Marfa…")
+            } else if marfa.connection == .connecting {
+                status = Status(text: "Connecting…")
+            } else {
+                status = waiting == 0 ? Status(text: "Up to date", light: .green) : Status(text: "Sending \(changes)…")
+            }
         case .offline:
-            return Status(text: waiting == 0 ? "Offline" : "Offline, \(changes) to send", light: .orange)
+            status = Status(text: waiting == 0 ? "Offline" : "Offline, \(changes) to send", light: .orange)
         case .stopped:
-            return Status(text: "Not syncing. Memos will try again.", light: .orange)
+            status = Status(text: "Not syncing. Memos will try again.", light: .orange)
         case .needsSignIn:
-            return Status(text: "Sign in to send your changes.", light: .orange, needsSignIn: true)
+            status = Status(text: waiting + forSignIn > 0 ? "Sign in to send your changes." : "Sign in to Marfa again.", light: .orange)
+        }
+        // A change on a spent key goes only after a new sign-in, whatever the connection.
+        status.needsSignIn = marfa.connection == .needsSignIn || forSignIn > 0
+        return status
+    }
+
+    /// What happens to the memos shown while the copy is filled again for the place, when the status doesn't say it.
+    private static func restoringLine(of marfa: MarfaStatus) -> String? {
+        guard let tier = marfa.restoring?.rawValue else { return nil }
+        switch marfa.connection {
+        case .needsSignIn:
+            return "Memos shows your \(tier) again after you sign in."
+        case .following, .connecting:
+            return marfa.stuck.values.reduce(0, +) > 0 ? "Memos is getting your \(tier) from Marfa." : nil
+        case .offline, .stopped:
+            return "Memos shows your \(tier) again once it reaches Marfa."
         }
     }
 }

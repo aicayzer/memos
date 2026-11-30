@@ -8,6 +8,7 @@ struct StoragePreview {
     enum Dialog {
         case none
         case signIn
+        case signInAgain
         case move(memos: Int)
         case signOut(SignOutPrompt)
     }
@@ -52,10 +53,18 @@ struct StoragePreview {
         case "tags":
             return StoragePreview(content: content(upToDate, tags: ["ideas", "from memos"]), dialog: .none)
         case "offline":
-            return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3)), dialog: .none)
+            return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3, waiting: 3)), dialog: .none)
         case "held":
-            let held = MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .heldBack: 1, .signIn: 1])
+            let held = MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .tagsOrImages: 1, .heldBack: 1, .signIn: 1])
             return StoragePreview(content: content(held), dialog: .none)
+        case "restoring":
+            return StoragePreview(content: content(MarfaStatus(connection: .following, unsent: 0, restoring: .library)), dialog: .none)
+        case "restoring-offline":
+            return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 0, restoring: .library)), dialog: .none)
+        case "signin-again":
+            return StoragePreview(content: content(MarfaStatus(connection: .needsSignIn, unsent: 0)), dialog: .none)
+        case "signin-again-sheet":
+            return StoragePreview(content: content(MarfaStatus(connection: .needsSignIn, unsent: 1, waiting: 1)), dialog: .signInAgain)
         case "signin":
             return StoragePreview(content: StorageContent(status: status(.inside, recovery: false), marfa: nil, ownerName: nil, move: nil, converting: false),
                                   dialog: .signIn)
@@ -67,7 +76,7 @@ struct StoragePreview {
         case "signout":
             return StoragePreview(content: content(upToDate), dialog: .signOut(SignOutPrompt(memos: 342, unsent: 0, copies: true)))
         case "signout-unsent":
-            return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3)),
+            return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3, waiting: 3)),
                                   dialog: .signOut(SignOutPrompt(memos: 342, unsent: 3, copies: true)))
         default:
             return nil
