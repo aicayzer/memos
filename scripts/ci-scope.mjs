@@ -21,7 +21,7 @@ if (
 ) {
   const { EVENT, BASE, HEAD, GITHUB_OUTPUT } = process.env
   let build = true
-  // Manual runs and missing history keep every lane.
+  // Pushes to main, manual runs and missing history keep every lane.
   if (EVENT === 'pull_request' && BASE && !/^0+$/.test(BASE) && HEAD) {
     const paths = execFileSync(
       'git',

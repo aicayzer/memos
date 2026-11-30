@@ -48,27 +48,42 @@ TEST_RUNNER_MEMOS_UI_TESTS=1 xcodebuild -project Memos.xcodeproj -scheme 'Memos 
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test
 ```
 
+The Storage settings screenshot tests (`StorageSettingsUITests`) run in no CI run. Run them by hand when the Storage tab changes, in the same isolated session and with the same warning: they take over the screen, keyboard and clipboard. This command runs only them and keeps the screenshots in a result bundle, which CI would discard on success:
+
+```sh
+TEST_RUNNER_MEMOS_UI_TESTS=1 xcodebuild -project Memos.xcodeproj -scheme 'Memos UI Tests' -configuration Debug \
+  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+  -only-testing:MemosUITests/StorageSettingsUITests -resultBundlePath _tmp/StorageSettings.xcresult test
+```
+
+Open `_tmp/StorageSettings.xcresult` in Xcode to see the screenshots, one per scene in light and dark. Delete a result bundle you no longer need; xcodebuild refuses to write over an existing one.
+
 A test that needs another app in front, such as the global shortcut test, activates Finder with AppKit and sends the key to it without querying Finder first. Every XCTest event costs about 10 seconds while the Memos editor runs, because the web view never goes idle, so keep the number of typed and keyed steps in a test small. A test that types waits first for the editor to be ready: the app sets the editor view's accessibility identifier to `editor.ready.<generation>` once the memo is loaded and the page holds keyboard focus, and to `editor.loading` while it is not. Posting a `CGEvent` would avoid the wait, but the test runner has no Accessibility grant to post one.
 
 ## Continuous integration
 
-Pull requests run `.github/workflows/ci.yml` on GitHub-hosted workers; a public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. Pushes to `main` do not run it, because branch protection requires an up-to-date branch, so the merged tree is the tested tree. You can start it by hand with `workflow_dispatch`. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly; the Swift sources are not scanned.
+`.github/workflows/ci.yml` runs on GitHub-hosted workers on pull requests, on every push to `main` and by hand with `workflow_dispatch`. A public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly; the Swift sources are not scanned.
 
 | Job | Runs on | What it checks |
 | --- | --- | --- |
-| `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff. A change to only prose, `design/`, `marfa/`, `.codex/` or `.gitignore` runs no lane below. |
+| `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff of a pull request. A change to only prose, `design/`, `marfa/`, `.codex/` or `.gitignore` runs no lane below. A push or a manual run always runs every lane. |
 | `Editor` | Linux | Format, typecheck, tests and build of `editor/` |
-| `Build Debug tests` | macOS | Checks the generated project and builds the `Full` and `UI` plans in one build directory. Starts when `Editor` passes. |
-| `App` | macOS | Runs the built `Full` plan and builds the Release app. Starts when `Build Debug tests` passes. |
-| `UI` | macOS | Runs the built `UI` plan in its own hosted session. Starts when `Build Debug tests` passes. |
-| `CI result` | Linux | The one required check. It passes when every lane succeeded or was skipped by scope. |
+| `App` | macOS | Checks the generated project, builds the Debug app and runs the `Full` plan. Starts when `Editor` passes. |
+| `UI` | macOS | Builds the Debug app and runs the `UI` plan in its own hosted session, without `StorageSettingsUITests`. Starts when `Editor` passes, beside `App`. |
+| `Release build` | macOS | Builds the Release app. Runs only on a push to `main` or a manual run, never on a pull request. Starts when `Editor` passes, beside `App` and `UI`. |
+| `CI result` | Linux | The one required check. It passes when every lane succeeded or was skipped by scope or by event. |
 
-A new push cancels the running checks of its pull request. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. The Debug build archive supplies both test jobs. Logs and result bundles upload only on failure. Artifacts expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
+`App`, `UI` and `Release build` each build what they need, so none waits for another.
+
+A new push cancels the running checks of its pull request. A run on `main` is never cancelled once it starts. A newer push to `main` waits behind it and may replace an older run that is still waiting, which loses nothing because every push runs every lane on the whole tree. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. Test output shows in the job log as the tests run. Logs and result bundles upload only on failure, and expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
+
+The `main` run covers what a pull request leaves out: the Release build and the `UI` tests that cheaper tests cover. A pull request skips `testWrappedSelectionAndUnclosedWikiLinkSurviveRelaunch`, whose caret and selection checks `InkKitBridgeTests` repeats on the same text in the bundled editor and whose relaunch check two other UI tests make. The ruleset requires `CI result` but not an up-to-date branch, because `main` is tested after every merge. A red `main` is fixed forward at once.
 
 CI never retries a test: a test that fails fails the run. A flaky test gets an issue and a fix at its cause, such as a wait for a readiness signal, never a retry or a longer timeout.
 
 ### Run times
 
 - In runs from 31 October to 29 November 2026, prose changes took under 20 seconds and `Editor` under 30 seconds.
-- On 30 November 2026, after the app added marfa-swift, the original `UI` job took 17 to 20 minutes across the Debug build and UI tests. The test jobs now share the Debug products, with compilation and UI execution on separate runners.
+- Before this change, in runs sampled on 30 November 2026, `UI` took 17 to 20 minutes with a p90 of 18.4 minutes, and some runs stopped at the 20-minute limit. The Storage screenshots took about 5 to 7 minutes of that. A build plus the unit and window tests took about 7 to 15 minutes. The Release build took 11 to 22 minutes. These figures come from before the change; check them against the first `main` runs.
+- The limits are 30 minutes for `UI` and `App` and 40 minutes for `Release build`.
 - The global shortcut test still waits about 10 seconds for each key it sends to another app while Memos takes the key: XCTest waits for the targeted app to become idle, and no setting removes the wait. Keep such keys to a minimum in new tests.
