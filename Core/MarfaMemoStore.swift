@@ -555,9 +555,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private func insert(_ markdown: String, favorite: Bool = false, createdAt: Date = .now) async throws -> Memo {
         let id = try await queueCreate(markdown, favorite: favorite, createdAt: createdAt)
         observed[id] = markdown
-        requestDrain()
         let memo = try await queuedMemo(id, markdown: markdown, favorite: favorite)
-        await refreshUnsent()
+        await publishCountThenDrain()
         return memo
     }
 
@@ -633,9 +632,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         let added = ImageReference.references(in: markdown).subtracting(ImageReference.references(in: current.markdown))
         try await attachQueued(added, to: id)
         observed[id] = markdown
-        requestDrain()
         let memo = try await queuedMemo(id, markdown: markdown, favorite: current.favorite)
-        await refreshUnsent()
+        await publishCountThenDrain()
         return memo
     }
 
@@ -662,9 +660,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         let tagged = item.tags.contains(MarfaPlace.favoriteTag)
         if favorite, !tagged { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: id.marfaID) }
         if !favorite, tagged { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: id.marfaID) }
-        requestDrain()
         let memo = try await queuedMemo(id, markdown: item.properties["body"]?.string ?? "", favorite: favorite)
-        await refreshUnsent()
+        await publishCountThenDrain()
         return memo
     }
 
@@ -684,8 +681,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }
         _ = try await copy.items.delete(id.marfaID)
         observed[id] = nil
-        requestDrain()
-        await refreshUnsent()
+        await publishCountThenDrain()
     }
 
     private func writable() throws {
@@ -854,9 +850,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         await letGo(refused.writes)
         observed[refused.memo.id] = nil
         observed[id] = markdown
-        requestDrain()
         let memo = try await queuedMemo(id, markdown: markdown, favorite: favorite)
-        await refreshUnsent()
+        await publishCountThenDrain()
         return memo
     }
 
@@ -891,6 +886,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             drainAsked = false
             requestDrain()
         }
+    }
+
+    /// Publishes the count, then asks for a drain. The drain counts again afterwards, so asking first holds the write.
+    private func publishCountThenDrain() async {
+        await refreshUnsent()
+        requestDrain()
     }
 
     /// Drains run one at a time; a request during one runs another after it. None runs while frozen.
@@ -1138,19 +1139,32 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     /// The queue for this generation. A failed read tries again; a newer refresh ends it.
+    /// A cancelled read stops. While this generation is still the latest, it settles without a count, so an older refresh is not left waiting.
     private func queueForCount(_ generation: Int) async -> [QueuedWrite]? {
         while generation == refreshGeneration {
             do {
                 if let refreshCountFailure { try refreshCountFailure() }
                 return try await copy.queue.all()
             } catch {
+                if Task.isCancelled || Self.readWasCancelled(error) { break }
                 guard generation == refreshGeneration else { break }
                 // Lets another refresh start before this generation reads again.
                 await Task.yield()
             }
         }
-        await deferToNewer(generation)
+        guard generation == refreshGeneration else {
+            await deferToNewer(generation)
+            return nil
+        }
+        refreshGate.settle(generation)
         return nil
+    }
+
+    /// The queue throws this when the task that asked was cancelled, which is not a failed count.
+    private static func readWasCancelled(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if case .canceled = error as? MarfaError { return true }
+        return false
     }
 
     /// Publishes nothing. Waits until a newer refresh has published.
