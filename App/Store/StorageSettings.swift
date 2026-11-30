@@ -159,8 +159,7 @@ extension AppModel {
         await refreshStorage()
     }
 
-    /// After a new sign-in, the copy is opened again with it; queued changes are kept and sent, those on a spent key
-    /// each under a fresh one.
+    /// After a new sign-in, the copy is opened again with it; queued changes are kept and sent.
     func marfaSignedIn() async {
         guard let library = store as? LibraryStore else { return }
         await library.signedIn()

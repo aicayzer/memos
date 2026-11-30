@@ -142,6 +142,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var connection: CopyConnection = .local
     private var filling = false
     private var keyRefused = false
+    /// Writes released from a spent key while the store is open. A conformant server can't spend the fresh key, so
+    /// one blocked so again is left for the next open rather than released in a loop.
+    private var releasedFromSpentKeys: Set<String> = []
     private var following: Task<Void, Never>?
     private var hydrating: Task<Void, Never>?
     private var draining: Task<Void, Never>?
@@ -191,6 +194,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     func start() async {
         guard following == nil, !closed else { return }
+        if await releaseSpentKeys() { requestDrain() }
         await refreshUnsent()
         follow()
         await restore()
@@ -222,16 +226,25 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                     restoring: restoring ? place.tier : nil, letGoOnceShown: tagOrImageWrites)
     }
 
-    /// Sends again, each under a fresh key, the writes whose key a contract change spent. Runs after a new sign-in.
-    func releaseSpentKeys() async {
-        guard hasServer, !closed else { return }
+    /// Releases the writes on a spent key, so the next drain sends each under a fresh one, and says whether it
+    /// released any. The server answers a spent key only for another request (`idempotency_key_reused`) or with a
+    /// refusal kept under another contract version (`idempotency_contract_changed`), so the key holds an answer that
+    /// applied none of the write and a fresh key can't apply it twice (`queue-and-verdicts/release-fresh-key`).
+    private func releaseSpentKeys() async -> Bool {
+        guard hasServer, !closed, let writes = try? await copy.queue.all() else { return false }
+        let spent = Set(writes.filter(Self.onSpentKey).map(\.id))
+        guard !spent.isSubset(of: releasedFromSpentKeys) else { return false }
+        releasedFromSpentKeys.formUnion(spent)
         do {
-            if try await calls.release(copy, .keySpent) > 0 { requestDrain() }
+            return try await calls.release(copy, .keySpent) > 0
         } catch {
-            problem = "Memos couldn't send the changes that waited for a sign-in: \(error.localizedDescription)"
+            problem = "Memos couldn't send changes to Marfa again: \(error.localizedDescription)"
+            return false
         }
-        await refreshUnsent()
-        notify()
+    }
+
+    private static func onSpentKey(_ write: QueuedWrite) -> Bool {
+        if case .blocked(.keySpent, _)? = write.verdict { true } else { false }
     }
 
     /// Lets go of the tag and image writes Settings has shown, so each memo shows what Marfa holds.
@@ -290,7 +303,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             requestDrain()
             if restoring { hydrate() }
         }
-        if case .parts(let parts) = update.reread, parts.queue { await refreshUnsent() }
+        if case .parts(let parts) = update.reread, parts.queue {
+            if await releaseSpentKeys() { requestDrain() }
+            await refreshUnsent()
+        }
         if (connectionStatus, filling) != before || (!filling && !update.reread.isEmpty) { notify() }
     }
 
@@ -649,7 +665,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             if !unsent.lost.isEmpty { return .changedDuringConversion }
             guard let newest = unsent.newest, !deleted.contains(item), try await !shows(item) else { continue }
             let last = writes.last { $0.itemId == item && ($0.kind == .createItem || $0.kind == .updateItem) && Self.body(of: $0) != nil }
-            if case .blocked(let reason, _)? = last?.verdict, reason == .credentialRefused || reason == .keySpent {
+            if case .blocked(.credentialRefused, _)? = last?.verdict {
                 return .invalid("A change to “\(Memo.title(for: newest.text))” can't be sent until you sign in to Marfa again. Sign in again, then move your memos. Storage has not changed.")
             }
             return .changedDuringConversion
@@ -688,8 +704,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     /// A write blocked on the credential goes at the next drain after the person signs in again, and one blocked on
-    /// a spent key once that sign-in releases it under a fresh key, so each stays the memo's text. Every other blocked
-    /// write, and a dead one, goes only when released, which Memos never asks for, so Marfa won't hold it.
+    /// a spent key at the drain after Memos releases it under a fresh key, so each stays the memo's text. Every other
+    /// blocked write, and a dead one, goes only when released, which Memos never asks for, so Marfa won't hold it.
     private static func answer(_ verdict: Verdict?) -> TextRule.Answer {
         switch verdict {
         case .accepted?, .merged?, .conflicted?: .taken
@@ -841,6 +857,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             drainAgain = false
             do {
                 await settle(try await copy.queue.drain())
+                if await releaseSpentKeys() { drainAgain = true }
             } catch let error as MarfaError where error.isKeyRefusal {
                 keyRefused = true
             } catch {
@@ -849,6 +866,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         } while drainAgain && !closed && !frozen
         await refreshUnsent()
         draining = nil
+        // A request made while the queue was counted found this drain still running.
+        if drainAgain { requestDrain() }
         notify()
     }
 
@@ -1014,7 +1033,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             if let reason = Self.stuck(write, in: byID, refused: refusedItems, seen: []) {
                 stuck[reason, default: 0] += 1
                 if reason == .tagsOrImages, write.verdict != nil { shown.insert(write.id) }
-            } else if write.verdict == nil {
+            } else if write.verdict == nil || Self.onSpentKey(write) {
                 waiting += 1
             }
         }
@@ -1028,12 +1047,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// for the reason that one can't: behind a write it depends on that has no answer or is blocked, or behind the
     /// write it follows while that has no answer or waits for a sign-in. Behind a write it only follows that is
     /// held back for any other reason, the core sends it (`queue-and-verdicts/answer-frees-follower`). A write on a
-    /// spent key waits for the sign-in that releases it under a fresh key. A refused or held change to a memo's tags
-    /// or images is counted apart, unless its memo is one Marfa refused to create.
+    /// spent key can go: Memos releases it under a fresh key. A refused or held change to a memo's tags or images is
+    /// counted apart, unless its memo is one Marfa refused to create.
     private static func stuck(_ write: QueuedWrite, in writes: [String: QueuedWrite], refused: Set<String>,
                               seen: Set<String>) -> MarfaStatus.Stuck? {
         switch write.verdict {
-        case .blocked(.credentialRefused, _)?, .blocked(.keySpent, _)?: return .signIn
+        case .blocked(.credentialRefused, _)?: return .signIn
+        case .blocked(.keySpent, _)?: return nil
         case .refused?, .blocked?, .dead?:
             if isTagOrImage(write), !(write.itemId.map(refused.contains) ?? false) { return .tagsOrImages }
             if case .refused? = write.verdict { return .refused }

@@ -221,12 +221,10 @@ actor LibraryStore: MemoStore, ImageStore {
         await store.close()
     }
 
-    /// Opens the copy with the new sign-in and releases, each under a fresh key, the writes whose key a contract change
-    /// spent, which only a new sign-in may send.
+    /// Opens the copy with the new sign-in, which sends the writes that waited for it.
     func signedIn() async {
         await reconnectMarfa()
-        guard let store = try? await marfaStore() else { return }
-        await store.releaseSpentKeys()
+        _ = try? await marfaStore()
     }
 
     /// Lets go of the refused or held changes to tags and images that Settings has shown.
