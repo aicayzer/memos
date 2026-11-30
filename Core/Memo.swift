@@ -11,6 +11,14 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
 
     static let untitled = "Untitled"
 
+    /// The order every store lists memos in: favorites first, then most recently updated.
+    static func listOrder(_ a: Memo, _ b: Memo) -> Bool {
+        if a.favorite != b.favorite { return a.favorite }
+        if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+        if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+        return a.id.uuidString < b.id.uuidString
+    }
+
     /// The text added as a paragraph of its own: one blank line between, and the whole ending in a newline.
     static func appending(_ text: String, to markdown: String) -> String {
         var joined = markdown

@@ -35,26 +35,22 @@ struct MemoEntity: AppEntity {
 
 struct MemoQuery: EntityStringQuery {
     func entities(for identifiers: [UUID]) async throws -> [MemoEntity] {
-        let memos = try await MemoIntents.store().list(matching: nil)
+        let memos = try await LibraryStore.shared.list(matching: nil)
         return memos.filter { identifiers.contains($0.id) }.map(MemoEntity.init)
     }
 
     func entities(matching string: String) async throws -> [MemoEntity] {
-        try await MemoIntents.store().list(matching: string).map(MemoEntity.init)
+        try await LibraryStore.shared.list(matching: string).map(MemoEntity.init)
     }
 
     func suggestedEntities() async throws -> [MemoEntity] {
-        try await MemoIntents.store().list(matching: nil).prefix(20).map(MemoEntity.init)
+        try await LibraryStore.shared.list(matching: nil).prefix(20).map(MemoEntity.init)
     }
 }
 
-/// The store the intents work through: the same file under the same lock the app uses, so an
-/// intent works whether or not the window is open, and the app picks the change up.
+/// The intents work through `LibraryStore.shared`, the store the app uses, so an intent works whether or
+/// not the window is open, and the app picks the change up.
 enum MemoIntents {
-    static func store() throws -> LibraryStore {
-        try LibraryStore.inApplicationSupport()
-    }
-
     static func memo(_ entity: MemoEntity, in store: LibraryStore) async throws -> Memo {
         guard let memo = try await store.get(entity.id) else { throw MemoStoreError.missing(entity.id) }
         return memo

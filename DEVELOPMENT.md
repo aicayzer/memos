@@ -29,6 +29,16 @@ xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destinat
 
 Use `-testPlan Full` to include the window suites, which open windows on the screen.
 
+`TextInterleavingTests` replays seeded random sequences of edits, drains, refusals (of edits and of new memos), edits Marfa holds back until a release, the working copy draining by itself between two edits, deletions, archiving and changes in Marfa, moves and sign-outs against a stand-in server, and checks that every text typed on this Mac or in Marfa ends in a memo, in Marfa, or among the writes a sign-out showed and gave up. Each run prints its seed with the number of texts and how many were lost; the drain suite also prints how many writes Marfa held back, new memos it still holds back, memos another app archived and move outs that stopped. A failure names its seed and lists the steps; add the seed to the test's arguments to replay it. Background drains run between the steps, so a seed's steps can meet a different timing from run to run.
+
+`MarfaLiveTests` has four tests. The first moves 20 memos and 2 images to a Marfa server and back. The second moves memos in again after changes on the Mac and in Marfa, with no copy of what Marfa held, and checks that each memo that differs is kept twice rather than written over. The third moves memos in again while the old copy still holds the text both last had, after another app touched every Markdown file, and checks that text, not file times, decides. The fourth moves memos to the feed, back, then into the library, where every memo takes a new ID. Notes of the type already on the server show up as memos, so the tests check only their own memos and never change those notes. Each test deletes what it made. The suite runs only when the test runner passes a server address and key for a throwaway test instance, and skips otherwise:
+
+```sh
+TEST_RUNNER_MARFA_API_URL=SERVER_URL TEST_RUNNER_MARFA_API_KEY=API_KEY xcodebuild ... -testPlan Unit test
+```
+
+`MarfaLiveSignInTests` signs in through the device flow with exactly the scopes Memos asks for, then makes every kind of write Memos makes under that grant. It prints a code for the server's owner to approve in a browser, so it runs only when the runner also passes `TEST_RUNNER_MEMOS_LIVE_SIGN_IN=1`. The `Unit` plan stops a test after 120 seconds, so approve the code within about a minute and a half. Add `-only-testing:MemosTests/MarfaLiveSignInTests` to run it alone.
+
 ### UI tests
 
 UI tests take over the screen, the keyboard and the clipboard. Run them only in an isolated session, never on a workstation in use. They fail at once unless `TEST_RUNNER_MEMOS_UI_TESTS=1` is set. They also check that the app under test is the Debug build (`com.withmarfa.memos.dev`) and that its store folder is new.
@@ -62,4 +72,5 @@ Measured over pull request runs from 31 October to 29 November 2026:
 
 - A pull request that changes only prose runs `Changes` and the roll-up in under 20 seconds.
 - Otherwise `Editor` takes under 30 seconds, `App` about 5 minutes (90th percentile 7) and `UI` about 8.5 minutes (90th percentile 9.7), and the two macOS lanes run in parallel once `Editor` has passed.
+- Since the app depends on marfa-swift (29 November 2026), compiling the package adds about 10 minutes to each build: `App` builds twice, for testing and for Release, so it takes about 30 minutes, and `UI` about 13.
 - The global shortcut test still waits about 10 seconds for each key it sends to another app while Memos takes the key: XCTest waits for the targeted app to become idle, and no setting removes the wait. Keep such keys to a minimum in new tests.

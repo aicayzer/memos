@@ -72,6 +72,9 @@ struct MainView: View {
             if let error = model.storageError {
                 Text(error).font(.caption).foregroundStyle(.red).padding(8)
             }
+            if let notSent = model.notSent {
+                Text(notSent).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
+            }
             EditorView(editor: model.editor)
                 .overlay(alignment: .bottom) { bottomBar }
                 .overlay(alignment: .bottom) {

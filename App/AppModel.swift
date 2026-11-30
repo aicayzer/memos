@@ -38,10 +38,13 @@ final class AppModel {
     var replacementText = ""
     var showingReplacement = false
     var storageStatus: StorageStatus?
+    var marfaStatus: MarfaStatus?
     var convertingStorage = false
     var storageError: String?
     var spotlightError: String?
     var storageNotice: String?
+    /// Why Marfa didn't accept the memo on screen, which stays on this Mac.
+    var notSent: String?
     /// A refused typed edit, shown briefly at the foot of the memo instead of an alert.
     var editNotice: String?
     @ObservationIgnored private var editNoticeTimer: Task<Void, Never>?
@@ -336,6 +339,31 @@ final class AppModel {
     private static let shareFolder = FileManager.default.temporaryDirectory.appending(path: "Share")
 
     func didConvertStorage() { storeGeneration += 1 }
+
+    /// A move into Marfa gives some memos new IDs. The open memo, the history and the memo opened at launch
+    /// follow them before anything reads the new store, which no longer knows the old IDs.
+    func followMovedIDs(_ moved: [Memo.ID: Memo.ID]) async {
+        guard !moved.isEmpty else { return }
+        history.remap(moved)
+        if let last = defaults.string(forKey: Self.lastMemoKey).flatMap(UUID.init(uuidString:)), let new = moved[last] {
+            defaults.set(new.uuidString, forKey: Self.lastMemoKey)
+        }
+        guard let open = current, let new = moved[open.id] else { return }
+        let memo = Memo(id: new, markdown: open.markdown, favorite: open.favorite, createdAt: open.createdAt, updatedAt: open.updatedAt)
+        do {
+            _ = try await editor.rebind(to: String(describing: new))
+            current = memo
+        } catch {
+            show(memo, recording: false, keepingCaret: true)
+        }
+    }
+
+    /// A memo deleted in Marfa while it had changes here comes back as a new memo; the open memo and the
+    /// history follow it like a conversion's new IDs.
+    func followRecreatedMemos() async {
+        guard let library = store as? LibraryStore else { return }
+        await followMovedIDs(await library.takeRecreated())
+    }
 
     func start() async {
         await refreshStorage()
@@ -787,13 +815,21 @@ final class AppModel {
 
     private func show(_ memo: Memo, recording: Bool = true, keepingCaret: Bool = false) {
         if memo.id != current?.id, overlay == .find { dismissOverlay(restoringEditor: false) }
+        if memo.id != current?.id { notSent = nil }
         current = memo
+        Task { await refreshNotSent() }
         editor.documentID = String(describing: memo.id)
         savedMarkdown = memo.markdown
         unsaved = nil
         if recording { history.push(memo.id) }
         defaults.set(memo.id.uuidString, forKey: Self.lastMemoKey)
         if keepingCaret { editor.reload(memo.markdown) } else { editor.load(memo.markdown) }
+    }
+
+    private func refreshNotSent() async {
+        guard let id = current?.id, let library = store as? LibraryStore else { notSent = nil; return }
+        let reason = await library.notSent(id)
+        if current?.id == id { notSent = reason }
     }
 
     private func changed(_ markdown: String) {
@@ -826,7 +862,9 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             await refreshStorage()
+            await followRecreatedMemos()
             storeGeneration += 1
+            await refreshNotSent()
             guard let id = current?.id else { return }
             // Flush against the loaded revision; a conflict keeps both versions before any reload.
             guard await flush() else { return }
@@ -881,7 +919,8 @@ final class AppModel {
         do {
             let saved = try await store.update(id, markdown: markdown, expecting: savedMarkdown)
             diagnostics.record(.saved, operation: .save)
-            if current?.id == id { current?.updatedAt = saved.updatedAt; savedMarkdown = saved.markdown }
+            // A store that kept a newer text of its own leaves the baseline, so the next save can't write over it.
+            if current?.id == id, saved.markdown == markdown { current?.updatedAt = saved.updatedAt; savedMarkdown = markdown }
             return true
         } catch StorageError.conflict {
             do {
@@ -1016,6 +1055,11 @@ struct History: Equatable {
         guard canGoForward else { return nil }
         index += 1
         return ids[index]
+    }
+
+    /// A memo that took a new ID keeps its places in the stack.
+    mutating func remap(_ moved: [Memo.ID: Memo.ID]) {
+        ids = ids.map { moved[$0] ?? $0 }
     }
 
     /// A deleted memo leaves the stack altogether; the place in it moves back by what went before.

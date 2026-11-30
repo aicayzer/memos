@@ -28,6 +28,14 @@
 				<string>$(MEMOS_URL_SCHEME)</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(MEMOS_APP_IDENTIFIER).marfa-sign-in</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(MEMOS_APP_IDENTIFIER)</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>

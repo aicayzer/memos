@@ -1,0 +1,1038 @@
+import Foundation
+import Marfa
+import MarfaTesting
+import Synchronization
+import Testing
+@testable import Memos
+
+/// The fake copy knows only the item types it is given, so the catalog comes from a real copy opened offline.
+enum MarfaFixture {
+    static func noteType() async throws -> ItemType {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-catalog-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let copy = try await WorkingCopy.open(store: root.appending(path: "catalog.marfa"), server: nil)
+        let types = try await copy.catalog.itemTypes()
+        await copy.close()
+        return try #require(types.first { $0.id == MarfaPlace.noteType })
+    }
+
+    static func place(tags: [String] = MarfaPlace.defaultTags) -> MarfaPlace {
+        MarfaPlace(server: "https://marfa.invalid", tier: .library, tags: tags, store: "")
+    }
+
+    /// When every seeded item last changed in Marfa.
+    static let changed = "2026-11-01T10:00:00.000Z"
+
+    static func item(_ body: String, id: UUID = .v7(), type: String = MarfaPlace.noteType, tier: Tier = .library,
+                     state: ItemState = .active, tags: [String] = [], title: String? = nil) -> Item {
+        var properties: JSONObject = ["body": .string(body)]
+        if let title { properties["title"] = .string(title) }
+        return Item(id: id.marfaID, type: type, properties: properties, state: state, tier: tier,
+             version: 1, schemaVersion: 1, source: "device", sourceId: nil, occurredAt: changed, createdAt: changed,
+             updatedAt: changed, tags: tags)
+    }
+
+    static func date(_ text: String) throws -> Date { try Date(text, strategy: .iso8601) }
+
+    /// A store over a fake copy that drains as if a server were there.
+    static func store(items: [Item] = [], place: MarfaPlace = place()) async throws -> (MarfaMemoStore, FakeCopy, URL) {
+        let fake = WorkingCopy.fake(items: items, itemTypes: [try await noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        let store = try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
+        await store.start()
+        return (store, fake, cache)
+    }
+
+    static let offline = MarfaError.noConnection(message: "The server can't be reached.")
+
+    static let gone = Refusal(reason: "not_found", code: "not_found", message: "The item is in the bin.", trashed: true)
+
+    static func png(_ tail: UInt8) -> Data { Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, tail, 2, 3]) }
+}
+
+/// Answers whether something has happened yet, from any thread.
+final class Flag: Sendable {
+    private let value = Mutex(false)
+    func raise() { value.withLock { $0 = true } }
+    var isRaised: Bool { value.withLock { $0 } }
+}
+
+@Suite struct MarfaMemoStoreTests {
+    @Test func writesQueueOfflineAndSendWhenMarfaReturns() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in nil }
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline)))
+        let memo = try await store.create(markdown: "Written offline\n")
+        _ = try await store.setFavorite(memo.id, true)
+        await store.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Written offline\n"])
+        var status = await store.status()
+        #expect(status.connection == .offline)
+        #expect(status.unsent > 0)
+
+        fake.verdict = { _ in .accepted }
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        try await waitUntil { await store.status().unsent == 0 }
+        status = await store.status()
+        #expect(status.connection == .following)
+        #expect(status.problem == nil)
+        #expect(try await store.get(memo.id)?.favorite == true)
+        #expect(fake.writes.allSatisfy { $0.verdict == .accepted })
+    }
+
+    @Test func aSlowServerNeverHoldsUpReadsOrWrites() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in
+            Thread.sleep(forTimeInterval: 0.8)
+            return .accepted
+        }
+        let first = try await store.create(markdown: "First\n")
+        let clock = ContinuousClock()
+        let elapsed = try await clock.measure {
+            _ = try await store.create(markdown: "Second\n")
+            #expect(try await store.list(matching: nil).count == 2)
+            _ = try await store.update(first.id, markdown: "First, edited\n")
+        }
+        #expect(elapsed < .milliseconds(600))
+        await store.drained()
+        #expect(await store.status().unsent == 0)
+        #expect(try await store.get(first.id)?.markdown == "First, edited\n")
+    }
+
+    @Test func anEndedSignInKeepsTheQueueAndAsksToSignIn() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in nil }
+        _ = try await store.create(markdown: "Kept\n")
+        await store.drained()
+        let queued = await store.status().unsent
+        #expect(queued > 0)
+        fake.sendUpdate(CopyUpdate(reread: .parts(.init(queue: true)), connection: .keyRefused(
+            .unauthorized(code: "unauthorized", message: "The key was revoked.", server: nil))))
+        try await waitUntil { await store.status().connection == .needsSignIn }
+        #expect(await store.status().unsent == queued)
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Kept\n"])
+        #expect(fake.writes.allSatisfy { $0.verdict == nil })
+    }
+
+    @Test func aConflictedEditIsExplainedAndAStaleEditorIsStopped() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let memo = try await store.create(markdown: "Shared\n")
+        await store.drained()
+        fake.verdict = { write in
+            write.kind == .updateItem ? .conflicted(siblingId: UUID.v7().marfaID, fields: ["body"]) : .accepted
+        }
+        _ = try await store.update(memo.id, markdown: "Mine\n", expecting: "Shared\n")
+        await store.drained()
+        #expect(await store.status().problem
+            == "This memo changed in Marfa while you were editing it. Marfa kept both versions, and your edit is in a separate memo.")
+
+        await #expect(throws: StorageError.self) {
+            _ = try await store.update(memo.id, markdown: "From an old editor\n", expecting: "Shared\n")
+        }
+        #expect(try await store.get(memo.id)?.markdown == "Mine\n")
+    }
+
+    @Test func anEditOfAMemoDeletedElsewhereBecomesANewMemo() async throws {
+        let seeded = MarfaFixture.item("Open in the editor\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in
+            write.kind == .updateItem
+                ? .refused(Refusal(reason: "not_found", code: "not_found", message: "The item is in the bin.", trashed: true))
+                : .accepted
+        }
+        _ = try await store.update(id, markdown: "Open in the editor, with an unsaved edit\n")
+        await store.drained()
+        await store.drained()
+        let memos = try await store.list(matching: nil)
+        let recovered = try #require(memos.first { $0.id != id && $0.markdown == "Open in the editor, with an unsaved edit\n" })
+        #expect(await store.status().problem?.hasPrefix("“Open in the editor, with an unsaved edit” was deleted in Marfa") == true)
+        #expect(await store.takeRecreated() == [id: recovered.id])
+        #expect(await store.takeRecreated().isEmpty)
+
+        let other = try await store.create(markdown: "Deleted while open\n")
+        _ = try await fake.copy.items.delete(other.id.marfaID)
+        await #expect(throws: MemoStoreError.self) {
+            _ = try await store.update(other.id, markdown: "Edited after the delete\n", expecting: "Deleted while open\n")
+        }
+    }
+
+    @Test func twoMemosEditedBeforeADrainBothArrive() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let first = try await store.create(markdown: "One\n")
+        let second = try await store.create(markdown: "Two\n")
+        await store.drained()
+        fake.verdict = { _ in nil }
+        _ = try await store.update(first.id, markdown: "One, edited\n")
+        _ = try await store.update(second.id, markdown: "Two, edited\n")
+        _ = try await store.update(first.id, markdown: "One, edited twice\n")
+        await store.drained()
+        #expect(await store.status().unsent >= 2)
+
+        fake.verdict = { _ in .accepted }
+        await store.requestDrain()
+        await store.drained()
+        #expect(await store.status().unsent == 0)
+        let sent = fake.writes.filter { $0.kind == .updateItem }
+        #expect(Set(sent.compactMap(\.itemId)) == [first.id.marfaID, second.id.marfaID])
+        #expect(sent.allSatisfy { $0.verdict == .accepted })
+        #expect(try await store.get(first.id)?.markdown == "One, edited twice\n")
+        #expect(try await store.get(second.id)?.markdown == "Two, edited\n")
+    }
+
+    @Test func aRefusedWriteIsShownInWords() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in .refused(Refusal(reason: "validation", code: "too_large", message: "The memo is too long.")) }
+        _ = try await store.create(markdown: "Too long\n")
+        await store.drained()
+        #expect(await store.status().problem == "Marfa didn't accept “Too long”: The memo is too long. It stays in Memos on this Mac.")
+    }
+
+    @Test func everyActiveNoteOfTheTierIsAMemoWhateverItsTags() async throws {
+        let (store, _, cache) = try await MarfaFixture.store(items: [
+            MarfaFixture.item("Untagged\n"),
+            MarfaFixture.item("Made by another app\n", tags: ["reading"]),
+            MarfaFixture.item("A favorite\n", tags: [MarfaPlace.favoriteTag]),
+            MarfaFixture.item("In the feed\n", tier: .feed),
+            MarfaFixture.item("Archived\n", state: .archived),
+        ], place: MarfaFixture.place(tags: ["memo"]))
+        defer { try? FileManager.default.removeItem(at: cache) }
+        #expect(Set(try await store.list(matching: nil).map(\.markdown)) == ["Untagged\n", "Made by another app\n", "A favorite\n"])
+        let created = try await store.create(markdown: "New\n")
+        #expect(try await store.list(matching: nil).count == 4)
+        #expect(try await store.get(created.id) != nil)
+    }
+
+    @Test func newMemosCarryTheirTitleCreationDateAndTheTagsForNewMemos() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store(place: MarfaFixture.place(tags: ["work"]))
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let memo = try await store.create(markdown: "# Heading\n\nBody\n")
+        var item = try #require(try await fake.copy.items.get(memo.id.marfaID))
+        #expect(item.tags == ["work"])
+        #expect(item.properties["title"]?.string == "Heading")
+        #expect(item.properties["body"]?.string == "# Heading\n\nBody\n")
+        #expect(item.occurredDate.map(MemoFile.canonicalDate) == memo.createdAt)
+        #expect(UUID(uuidString: item.id)?.isVersion7 == true)
+
+        _ = try await store.update(memo.id, markdown: "Renamed\n\nBody\n")
+        item = try #require(try await fake.copy.items.get(memo.id.marfaID))
+        #expect(item.properties["title"]?.string == "Renamed")
+        _ = try await store.setFavorite(memo.id, true)
+        #expect(try await fake.copy.items.get(memo.id.marfaID)?.tags == ["work", MarfaPlace.favoriteTag])
+    }
+
+    /// With no record of the text Marfa had when the memos left, a different text is kept apart whichever side's
+    /// time is later, so neither side is written over. Marfa last changed each seeded item at `MarfaFixture.changed`.
+    @Test func withNoBaseADifferentTextIsAlwaysKeptApart() async throws {
+        let older = try MarfaFixture.date("2026-10-01T10:00:00Z")
+        let newer = try MarfaFixture.date("2026-12-01T10:00:00Z")
+        let items = (0..<6).map { MarfaFixture.item("Edited in Marfa \($0)\n") }
+        let ids = try items.map { try #require(UUID(uuidString: $0.id)) }
+        let feed = MarfaFixture.item("In the feed\n", tier: .feed)
+        let (store, fake, cache) = try await MarfaFixture.store(items: items + [feed])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        func mac(_ index: Int, _ body: String, favorite: Bool = false, at updated: Date) -> Memo {
+            Memo(id: ids[index], markdown: body, favorite: favorite, createdAt: older, updatedAt: updated)
+        }
+
+        // Untouched on this Mac since the memos left Marfa: Marfa's text stays and nothing is added.
+        #expect(try await store.bring(mac(0, "As it left Marfa\n", at: older), base: "As it left Marfa\n") == .keptMarfa)
+        // The same text, and a favorite Marfa doesn't have: Marfa's version wins, favorite included.
+        #expect(try await store.bring(mac(1, "Edited in Marfa 1\n", favorite: true, at: newer), base: nil) == .keptMarfa)
+        // Changed on both: Marfa's version stays and this Mac's text becomes a separate memo.
+        guard case .keptBoth(let apart)? = try? await store.bring(mac(2, "Edited on this Mac\n", favorite: true, at: older),
+                                                                 base: "As it left Marfa\n") else {
+            Issue.record("both changed, but the memo wasn't kept apart")
+            return
+        }
+        // No base, and this Mac's time is earlier, later, or as it left Marfa: both are kept every time.
+        for (index, body, updated) in [(3, "Older here\n", older), (4, "# Later here\n", newer), (5, "As it left Marfa\n", older)] {
+            guard case .keptBoth? = try? await store.bring(mac(index, body, at: updated), base: nil) else {
+                Issue.record("“\(body)” with no base wasn't kept apart")
+                return
+            }
+        }
+
+        let memos = try await store.list(matching: nil)
+        for (index, item) in items.enumerated() {
+            #expect(memos.first { $0.id == ids[index] }.map { [$0.markdown, "\($0.favorite)"] } == [item.properties["body"]?.string, "false"])
+        }
+        let separate = try #require(memos.first { $0.id == apart })
+        #expect(separate.markdown == "Edited on this Mac\n" && separate.favorite && separate.createdAt == older)
+        for body in ["Older here\n", "# Later here\n", "As it left Marfa\n"] { #expect(memos.contains { $0.markdown == body }) }
+        #expect(memos.count == items.count + 4)
+        #expect(try await !fake.copy.queue.all().contains { $0.kind == .updateItem })
+    }
+
+    /// With the body Marfa had when the memos left, each side's change is judged by its text, never by its time:
+    /// a file's time can move without its text changing, and Marfa's time is when it took a write.
+    @Test func aBaseDecidesByTextWhateverTheTimes() async throws {
+        let older = try MarfaFixture.date("2026-10-01T10:00:00Z")
+        let newer = try MarfaFixture.date("2026-12-01T10:00:00Z")
+        let bodies = ["B\n", "B\n", "A\n", "A\n", "B\n"]
+        let items = bodies.map { MarfaFixture.item($0) }
+        let ids = try items.map { try #require(UUID(uuidString: $0.id)) }
+        let (store, fake, cache) = try await MarfaFixture.store(items: items)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        func mac(_ index: Int, _ body: String, favorite: Bool = false, at updated: Date) -> Memo {
+            Memo(id: ids[index], markdown: body, favorite: favorite, createdAt: older, updatedAt: updated)
+        }
+
+        // Both changed, and this Mac's later: Marfa's stays and this Mac's text is a memo of its own.
+        guard case .keptBoth(let apart)? = try? await store.bring(mac(0, "A2\n", at: newer), base: "A\n") else {
+            Issue.record("both changed, but the memo wasn't kept apart")
+            return
+        }
+        // Only Marfa changed, and this Mac's time moved on: Marfa's stays and nothing is sent.
+        #expect(try await store.bring(mac(1, "A\n", favorite: true, at: newer), base: "A\n") == .keptMarfa)
+        // Only this Mac changed, though Marfa's time is later: this Mac's text goes to Marfa.
+        #expect(try await store.bring(mac(2, "A, edited here\n", at: older), base: "A\n") == .updated)
+        // Neither changed, and this Mac's time moved on, as a Markdown file's does when it is touched: nothing is sent.
+        #expect(try await store.bring(mac(3, "A\n", favorite: true, at: newer), base: "A\n") == .keptMarfa)
+        // Both changed to the same text: nothing to keep apart, and nothing to send.
+        #expect(try await store.bring(mac(4, "B\n", at: newer), base: "A\n") == .keptMarfa)
+
+        let memos = try await store.list(matching: nil)
+        #expect(memos.first { $0.id == ids[0] }?.markdown == "B\n")
+        #expect(memos.first { $0.id == apart }?.markdown == "A2\n")
+        #expect(memos.first { $0.id == ids[1] }.map { [$0.markdown, "\($0.favorite)"] } == ["B\n", "false"])
+        #expect(memos.first { $0.id == ids[2] }?.markdown == "A, edited here\n")
+        #expect(memos.first { $0.id == ids[3] }.map { [$0.markdown, "\($0.favorite)"] } == ["A\n", "false"])
+        #expect(memos.count == items.count + 1)
+        let writes = try await fake.copy.queue.all()
+        #expect(writes.filter { $0.kind == .updateItem }.compactMap(\.itemId) == [ids[2].marfaID])
+        #expect(!writes.contains { [ids[0], ids[1], ids[3], ids[4]].map(\.marfaID).contains($0.itemId ?? "") })
+    }
+
+    /// Memos keeps the title it wrote in step with the body, and leaves alone one another app set.
+    @Test func aTitleSetByAnotherAppIsLeftAlone() async throws {
+        let chosen = MarfaFixture.item("First line\n\nMore\n", title: "Chosen in another app")
+        let ours = MarfaFixture.item("First line\n\nMore\n", title: "First line")
+        let untitled = MarfaFixture.item("First line\n\nMore\n")
+        let brought = MarfaFixture.item("First line\n\nMore\n", title: "Also chosen elsewhere")
+        let ids = try [chosen, ours, untitled, brought].map { try #require(UUID(uuidString: $0.id)) }
+        let (store, fake, cache) = try await MarfaFixture.store(items: [chosen, ours, untitled, brought])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        for id in ids.dropLast() { _ = try await store.update(id, markdown: "Renamed\n\nMore\n", expecting: "First line\n\nMore\n") }
+        let mac = Memo(id: ids[3], markdown: "Renamed\n\nMore\n", favorite: false, createdAt: .now, updatedAt: .now)
+        #expect(try await store.bring(mac, base: "First line\n\nMore\n") == .updated)
+
+        func title(_ id: UUID) async throws -> String? { try await fake.copy.items.get(id.marfaID)?.properties["title"]?.string }
+        #expect(try await title(ids[0]) == "Chosen in another app")
+        #expect(try await title(ids[1]) == "Renamed")
+        #expect(try await title(ids[2]) == "Renamed")
+        #expect(try await title(ids[3]) == "Also chosen elsewhere")
+        for id in ids { #expect(try await fake.copy.items.get(id.marfaID)?.properties["body"]?.string == "Renamed\n\nMore\n") }
+    }
+
+    @Test func aMemoMarfaDoesNotHoldAsThisPlacesMemoGetsANewID() async throws {
+        let feed = MarfaFixture.item("In the feed\n", tier: .feed)
+        let archived = MarfaFixture.item("Archived\n", state: .archived)
+        let (store, fake, cache) = try await MarfaFixture.store(items: [feed, archived])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let created = try MarfaFixture.date("2026-09-01T10:00:00.123Z")
+        for id in try [feed.id, archived.id].map({ try #require(UUID(uuidString: $0)) }) + [UUID.v7(), UUID()] {
+            let memo = Memo(id: id, markdown: "From this Mac\n", favorite: true, createdAt: created, updatedAt: .now)
+            guard case .created(let new)? = try? await store.bring(memo, base: nil) else {
+                Issue.record("\(id) wasn't created under a new ID")
+                continue
+            }
+            #expect(new != id && new.isVersion7)
+            let item = try #require(try await fake.copy.items.get(new.marfaID))
+            #expect(item.occurredDate.map(MemoFile.canonicalDate) == created)
+            #expect(item.tags == [MarfaPlace.favoriteTag])
+        }
+        #expect(try await fake.copy.items.get(feed.id)?.properties["body"]?.string == "In the feed\n")
+        #expect(try await !fake.copy.queue.all().contains { $0.itemId == feed.id || $0.itemId == archived.id })
+    }
+
+    @Test func changesFromMarfaAreTold() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let events = await store.events()
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        var iterator = events.makeAsyncIterator()
+        let told: Void? = await iterator.next()
+        #expect(told != nil)
+    }
+
+    @Test func severalRefusedEditsOfADeletedMemoBecomeOneMemoWithTheNewest() async throws {
+        let seeded = MarfaFixture.item("Open in the editor\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "First edit\n")
+        try await Task.sleep(for: .milliseconds(5))
+        _ = try await store.update(id, markdown: "Second edit\n")
+        try await Task.sleep(for: .milliseconds(5))
+        _ = try await store.update(id, markdown: "Third edit\n")
+        await store.drained()
+        // Each edit was typed before any refusal came back, a millisecond or more later in the queue's times.
+        try await Task.sleep(for: .milliseconds(3))
+
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        await store.drained()
+        let memos = try await store.list(matching: nil)
+        let recovered = memos.filter { $0.id != id }
+        #expect(recovered.map(\.markdown) == ["Third edit\n"])
+        #expect(await store.status().problem == "“Third edit” was deleted in Marfa, so your changes are in a new memo.")
+        let refusedLeft = try await fake.copy.queue.all().filter { $0.kind == .updateItem && $0.itemId == seeded.id }
+        #expect(refusedLeft.isEmpty)
+        // The answers the drains read are let go, so the queue holds no history.
+        #expect(try await fake.copy.queue.all().allSatisfy { $0.verdict == nil })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aLostEditIsKeptOnceWhileAWriteWaitsBehindIt() async throws {
+        let seeded = MarfaFixture.item("Open in the editor\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Typed here\n")
+        _ = try await store.setFavorite(id, true)
+        await store.drained()
+
+        // The edit is refused and the favorite behind it goes unanswered, so the queue can't let go of the edit.
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : nil }
+        for _ in 0..<3 {
+            await store.requestDrain()
+            await store.drained()
+        }
+        #expect(try await store.list(matching: nil).filter { $0.markdown == "Typed here\n" }.count == 1)
+        #expect(try await store.textLeftBehind() == nil)
+
+        fake.verdict = { _ in .accepted }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.list(matching: nil).filter { $0.markdown == "Typed here\n" }.count == 1)
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// An edit Marfa gave up on, to a memo another app archived, is kept as one memo, and stays one when Memos opens
+    /// the copy again, whether or not the queue could let go of the edit.
+    @Test(.timeLimit(.minutes(1)), arguments: [Verdict.dead, .blocked(reason: .failingAlone)])
+    func aHeldEditIsKeptOnceAcrossARelaunch(held: Verdict) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in write.kind == .updateItem ? held : .accepted }
+        _ = try await store.update(id, markdown: "Typed here\n")
+        await store.drained()
+        _ = try await fake.copy.items.transition(seeded.id, to: .archived)
+        for _ in 0..<3 {
+            await store.requestDrain()
+            await store.drained()
+        }
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
+        #expect(await store.status().problem == "A change to “Typed here” couldn't be sent to Marfa, so your changes are in a new memo.")
+        // Closing the store would close the fake copy, so freezing stands for quitting.
+        await store.freeze()
+
+        let again = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true)
+        await again.start()
+        for _ in 0..<3 {
+            await again.requestDrain()
+            await again.drained()
+        }
+        #expect(try await again.list(matching: nil).map(\.markdown) == ["Typed here\n"])
+        await again.freeze()
+        #expect(try await again.textLeftBehind() == nil)
+    }
+
+    /// An edit Marfa holds back until it is sent again, to a memo the copy still shows, is kept as a memo of its own,
+    /// and the memo goes back to the text Marfa holds once the queue lets go of the edit.
+    @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.ancestorUnavailable, .conflictUnresolved, .failingAlone])
+    func aHeldEditToAShownMemoBecomesItsOwnMemo(reason: BlockedReason) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in write.kind == .updateItem ? .blocked(reason: reason) : .accepted }
+        _ = try await store.update(id, markdown: "Typed here\n")
+        await store.drained()
+        await store.requestDrain()
+        await store.drained()
+        #expect(Set(try await store.list(matching: nil).map(\.markdown)) == ["Seeded\n", "Typed here\n"])
+        #expect(try await store.get(id)?.markdown == "Seeded\n")
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// An edit Marfa holds back, typed before Marfa's refusal of the edit ahead of it came back, was typed over the
+    /// refused text, so only the held edit is kept, and the refused one is let go of without a word.
+    @Test(.timeLimit(.minutes(1)))
+    func aHeldEditTypedOverARefusedOneIsKeptAlone() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Refused here\n")
+        _ = try await store.update(id, markdown: "Held here\n")
+        await store.drained()
+        // The queue's times are in milliseconds, and one shared with the refusal can't tell which came first.
+        try await Task.sleep(for: .milliseconds(3))
+
+        fake.verdict = { write in
+            switch write.kind == .updateItem ? Self.body(of: write) : nil {
+            case "Refused here\n"?: .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The body is not allowed."))
+            case "Held here\n"?: .blocked(reason: .failingAlone)
+            default: .accepted
+            }
+        }
+        await store.requestDrain()
+        await store.drained()
+        await store.drained()
+        #expect(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown) == ["Held here\n"])
+        #expect(try await store.get(id)?.markdown == "Seeded\n")
+        let problem = await store.status().problem
+        #expect(problem == "A change to “Held here” couldn't be sent to Marfa, so your changes are in a new memo.")
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// Two edits to one memo that Marfa doesn't take, each refused or held back. The copy drains by itself, as the
+    /// follow does, so both answers are in the queue when Memos reads it, here at the freeze before a move out. An
+    /// edit typed after the first's refusal came back was typed over Marfa's text, so both texts are kept; one typed
+    /// before it, or while the copy still showed a held text, holds the first text, so only it is kept.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), Verdict.refused(MarfaMemoStoreTests.refusals[0]), true, ["First\n", "Second\n"]),
+        (.refused(MarfaMemoStoreTests.refusals[0]), .refused(MarfaMemoStoreTests.refusals[0]), false, ["Second\n"]),
+        (.refused(MarfaMemoStoreTests.refusals[0]), .blocked(reason: .failingAlone), true, ["First\n", "Second\n"]),
+        (.refused(MarfaMemoStoreTests.refusals[0]), .blocked(reason: .failingAlone), false, ["Second\n"]),
+        (.blocked(reason: .failingAlone), .refused(MarfaMemoStoreTests.refusals[0]), true, ["Second\n"]),
+        (.blocked(reason: .failingAlone), .refused(MarfaMemoStoreTests.refusals[0]), false, ["Second\n"]),
+    ])
+    func twoEditsMarfaDoesntTakeAreKeptUnlessTheSecondWasTypedOverTheFirst(
+        first: Verdict, second: Verdict, typedAfterTheAnswer: Bool, kept: [String]
+    ) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let fake = WorkingCopy.fake(items: [seeded], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        // Without a server the store never drains, so only the copy's own drains answer.
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: false)
+        await store.start()
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in
+            switch write.kind == .updateItem ? Self.body(of: write) : nil {
+            case "First\n"?: first
+            case "Second\n"?: second
+            default: .accepted
+            }
+        }
+        _ = try await store.update(id, markdown: "First\n", expecting: "Seeded\n")
+        if typedAfterTheAnswer {
+            _ = try await fake.copy.queue.drain()
+            try await Task.sleep(for: .milliseconds(3))
+            let shown = try #require(try await store.get(id)).markdown
+            #expect(shown == (Self.answer(first) == .refused ? "Seeded\n" : "First\n"))
+            _ = try await store.update(id, markdown: "Second\n", expecting: shown)
+        } else {
+            _ = try await store.update(id, markdown: "Second\n", expecting: "First\n")
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        _ = try await fake.copy.queue.drain()
+
+        await store.freeze()
+        #expect(Set(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown)) == Set(kept))
+        #expect(try await store.get(id)?.markdown == "Seeded\n")
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+        #expect(try await store.textLeftBehind() == nil)
+    }
+
+    private static func answer(_ verdict: Verdict) -> TextRule.Answer {
+        if case .refused = verdict { return .refused }
+        return .held
+    }
+
+    /// A held edit stays in the queue, counted and told, while the later edit typed over it hasn't reached Marfa, so
+    /// withdrawing it can't put Marfa's older text back over that edit. Once Marfa takes the later edit, the held one
+    /// is withdrawn without a new memo, since nothing was lost.
+    @Test(.timeLimit(.minutes(1)))
+    func aHeldEditIsWithdrawnOnceMarfaTakesTheEditAfterIt() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Held here\n")
+        _ = try await store.update(id, markdown: "Typed after\n")
+        await store.drained()
+
+        // The core sends the later edit in the pass that holds the first back; here it doesn't arrive.
+        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .blocked(reason: .failingAlone) : nil }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await fake.copy.queue.all().contains { Self.body(of: $0) == "Held here\n" })
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+        let held = await store.status()
+        #expect(held.problem == "Marfa is holding back a change until it can take it.")
+        #expect(held.stuck == [.heldBack: 1])
+
+        fake.verdict = { _ in .accepted }
+        await store.requestDrain()
+        await store.drained()
+        await store.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+        #expect(await store.status().stuck.isEmpty)
+    }
+
+    /// Behind a held edit the core sends the later edit in the same pass, and Marfa takes it; nothing is kept apart
+    /// and nothing is told.
+    @Test(.timeLimit(.minutes(1)))
+    func anEditTakenBehindAHeldOneLeavesNothingBehind() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Held here\n")
+        _ = try await store.update(id, markdown: "Typed after\n")
+        await store.drained()
+
+        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .blocked(reason: .failingAlone) : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+        let status = await store.status()
+        #expect(status.problem == nil)
+        #expect(status.stuck.isEmpty)
+    }
+
+    /// A held edit the queue can't withdraw is told, even when Marfa took the edit typed over it. The fake copy can't
+    /// withdraw a dead write, which stands for a withdraw the core can't make, such as one that can't read Marfa.
+    @Test(.timeLimit(.minutes(1)))
+    func aHeldEditThatCantBeWithdrawnIsTold() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Held here\n")
+        _ = try await store.update(id, markdown: "Typed after\n")
+        await store.drained()
+
+        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .dead : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        let problem = await store.status().problem
+        #expect(problem == "A change couldn't be sent to Marfa and was given up.")
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+    }
+
+    /// A lost edit's new memo is queued before its images are attached, so an image that can't be attached leaves the
+    /// text saved, and the words say only what failed.
+    @Test(.timeLimit(.minutes(1)))
+    func aLostEditWhoseImageCantBeAttachedIsStillInANewMemo() async throws {
+        let png = MarfaFixture.png(9)
+        let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
+        let seeded = MarfaFixture.item("With an image\n\n![](\(path))\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        #expect(try await store.save(png).path == path)
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        // The fake copy attaches no file, so the new memo's image can't be attached.
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        let edited = "Edited\n\n![](\(path))\n"
+        _ = try await store.update(id, markdown: edited)
+        await store.drained()
+        await store.drained()
+        #expect(try await store.list(matching: nil).contains { $0.id != id && $0.markdown == edited })
+        let problem = try #require(await store.status().problem)
+        #expect(problem.hasPrefix("“Edited” was deleted in Marfa, so your changes are in a new memo. Its images couldn't be added to Marfa:"))
+        #expect(!problem.contains("couldn't be saved"))
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// A change that stays in the queue because Marfa refused it, holds it back for a reason only a release clears, or
+    /// waits for the person to sign in again is counted by why, with the changes waiting behind it, and said in words.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["2 changes can't be sent: Marfa didn't accept them."]),
+        (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes can't be sent: Marfa is holding them back."]),
+        // The edit behind a dead create is refused unsent, and kept as a memo of its own.
+        (.dead, [.heldBack: 1], ["1 change can't be sent: Marfa is holding it back."]),
+        (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes wait for you to sign in again."]),
+        (.blocked(reason: .keySpent), [:], []),
+    ])
+    func changesThatCantBeSentAreCountedByWhy(create: Verdict, stuck: [MarfaStatus.Stuck: Int], lines: [String]) async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in nil }
+        let memo = try await store.create(markdown: "Not sent\n")
+        _ = try await store.update(memo.id, markdown: "Not sent, edited\n")
+        await store.drained()
+        #expect(await store.status().stuck.isEmpty)
+
+        fake.verdict = { write in write.kind == .createItem && Self.body(of: write) == "Not sent\n" ? create : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        await store.drained()
+        let status = await store.status()
+        #expect(status.stuck == stuck)
+        #expect(status.stuckLines == lines)
+    }
+
+    @Test func eachReasonChangesCantBeSentIsSaidInWords() {
+        func lines(_ stuck: [MarfaStatus.Stuck: Int]) -> [String] {
+            MarfaStatus(connection: .following, unsent: 0, problem: nil, stuck: stuck).stuckLines
+        }
+        #expect(lines([:]).isEmpty)
+        #expect(lines([.refused: 1]) == ["1 change can't be sent: Marfa didn't accept it."])
+        #expect(lines([.refused: 2]) == ["2 changes can't be sent: Marfa didn't accept them."])
+        #expect(lines([.heldBack: 1]) == ["1 change can't be sent: Marfa is holding it back."])
+        #expect(lines([.heldBack: 3]) == ["3 changes can't be sent: Marfa is holding them back."])
+        #expect(lines([.signIn: 1]) == ["1 change waits for you to sign in again."])
+        #expect(lines([.signIn: 2]) == ["2 changes wait for you to sign in again."])
+        #expect(lines([.signIn: 1, .refused: 2, .heldBack: 0])
+            == ["2 changes can't be sent: Marfa didn't accept them.", "1 change waits for you to sign in again."])
+    }
+
+    private static func body(of write: QueuedWrite) -> String? { write.body["properties"]?.object?["body"]?.string }
+
+    /// A text waiting for the person to sign in again, or under a spent key, stays the memo's text: it is not kept apart.
+    @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.credentialRefused, .keySpent])
+    func anEditWaitingOnTheKeyStaysTheMemosText(reason: BlockedReason) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in write.kind == .updateItem ? .blocked(reason: reason) : .accepted }
+        _ = try await store.update(id, markdown: "Typed here\n")
+        await store.drained()
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
+    }
+
+    /// An update returns the memo with the text it queued, so the app moves its baseline and the editor keeps what
+    /// was typed, even when the drain it starts refuses the edit, or the memo's create, before it returns.
+    @Test(.timeLimit(.minutes(1)))
+    func anUpdateReturnsTheTextItQueued() async throws {
+        for round in 0..<40 {
+            let seeded = MarfaFixture.item("Seeded\n")
+            let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+            defer { try? FileManager.default.removeItem(at: cache) }
+            let id = try #require(UUID(uuidString: seeded.id))
+            fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+            let edited = "Edited \(round)\n"
+            #expect(try await store.update(id, markdown: edited, expecting: "Seeded\n").markdown == edited, "round \(round)")
+            await store.drained()
+
+            // The create is refused the moment the edit is queued, so the refusal lands while the update returns.
+            let editQueued = Flag()
+            fake.verdict = { write in
+                guard write.kind == .createItem else { return nil }
+                while !editQueued.isRaised, !fake.writes.contains(where: { $0.kind == .updateItem && $0.itemId == write.itemId }) {
+                    Thread.sleep(forTimeInterval: 0.0001)
+                }
+                editQueued.raise()
+                return .refused(Self.refusals[1])
+            }
+            let created = try await store.create(markdown: "Created \(round)\n")
+            let typed = "Typed \(round)\n"
+            do {
+                #expect(try await store.update(created.id, markdown: typed, expecting: created.markdown).markdown == typed, "round \(round)")
+            } catch StorageError.conflict {
+                Issue.record("round \(round): the memo's own text counted as changed elsewhere")
+            }
+            await store.drained()
+            await store.close()
+        }
+    }
+
+    @Test func aReconnectWhileFrozenSendsNothingUntilThawed() async throws {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in nil }
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline)))
+        try await waitUntil { await store.status().connection == .offline }
+        _ = try await store.create(markdown: "Written offline\n")
+        await store.drained()
+        await store.freeze()
+
+        fake.verdict = { _ in .accepted }
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        await store.requestDrain()
+        try await Task.sleep(for: .milliseconds(300))
+        await store.drained()
+        #expect(fake.writes.allSatisfy { $0.verdict == nil })
+
+        await store.thaw()
+        try await waitUntil { await store.status().unsent == 0 }
+        #expect(fake.writes.allSatisfy { $0.verdict == .accepted })
+    }
+
+    @Test func lostTextAnsweredWhileFrozenIsFound() async throws {
+        let seeded = MarfaFixture.item("Kept for later\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Edited, then frozen\n")
+        await store.drained()
+        await store.freeze()
+        #expect(try await store.textLeftBehind() == nil)
+
+        // Another drain of the copy, such as one the store didn't start, answers while it is frozen.
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        _ = try await fake.copy.queue.drain()
+        #expect(try await store.textLeftBehind() != nil)
+
+        await store.thaw()
+        try await waitUntil { try await store.textLeftBehind() == nil }
+        #expect(try await store.list(matching: nil).contains { $0.id != id && $0.markdown == "Edited, then frozen\n" })
+    }
+
+    @Test func aDrainRunningWhenAConversionFreezesTheCopyFinishesBeforeTheRead() async throws {
+        let seeded = MarfaFixture.item("Before the move\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        let sending = Flag()
+        fake.verdict = { write in
+            guard write.kind == .updateItem else { return .accepted }
+            sending.raise()
+            Thread.sleep(forTimeInterval: 0.5)
+            return .refused(MarfaFixture.gone)
+        }
+        _ = try await store.update(id, markdown: "Edited while it was deleted elsewhere\n")
+        try await waitUntil { sending.isRaised }
+        await store.freeze()
+        let read = try await store.allMemos()
+        #expect(read.contains { $0.id != id && $0.markdown == "Edited while it was deleted elsewhere\n" })
+        await #expect(throws: StorageError.self) { _ = try await store.create(markdown: "While frozen\n") }
+    }
+
+    @Test func aFrozenCopyKeepsALostEditOnlyOnceThawed() async throws {
+        let seeded = MarfaFixture.item("Kept for later\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Edited, then frozen\n")
+        await store.drained()
+        await store.freeze()
+        fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.allMemos().map(\.id) == [id])
+
+        await store.thaw()
+        try await waitUntil { try await store.list(matching: nil).contains { $0.id != id } }
+        #expect(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown) == ["Edited, then frozen\n"])
+    }
+
+    @Test func anImageAddedBackToAMemoIsNotAttachedAgain() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-images-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let image = try await store.save(MarfaFixture.png(7))
+        let memo = try await store.create(markdown: "With an image\n\n![](\(image.path))\n")
+        _ = try await store.update(memo.id, markdown: "Image removed\n")
+        _ = try await store.update(memo.id, markdown: "Image added back\n\n![](\(image.path))\n")
+        let brought = try await store.bring(Memo(id: memo.id, markdown: "Brought again\n\n![](\(image.path))\n", favorite: false,
+                                                 createdAt: memo.createdAt, updatedAt: .now),
+                                            base: "Image added back\n\n![](\(image.path))\n")
+        let files = try await store.copy.items.list(ListFilters(types: [MarfaPlace.imageType])).rows
+        let edges = try await store.copy.edges.to(memo.id.marfaID).filter { $0.edgeType == "attached-to" }
+        let references = try await store.copy.edges.from(memo.id.marfaID).filter { $0.edgeType == "references" }
+        await store.close()
+        #expect(brought == .updated)
+        #expect(files.count == 1)
+        #expect(edges.count == 1)
+        // The embed makes the copy write a references edge of its own, so the grant needs edge.references:write.
+        #expect(references.map(\.toId) == files.map(\.id))
+        #expect(place.scopes.contains("edge.references:write"))
+    }
+
+    static let refusals = [Refusal(reason: "validation", code: "too_large", message: "The memo is too long."),
+                           Refusal(reason: "invalid_properties", code: "invalid_properties", message: nil)]
+
+    /// Queues a memo with an edit and a favorite while offline, then has Marfa refuse its create.
+    private func refusedMemo(_ refusal: Refusal) async throws -> (MarfaMemoStore, FakeCopy, URL, Memo.ID) {
+        let (store, fake, cache) = try await MarfaFixture.store()
+        fake.verdict = { _ in nil }
+        let memo = try await store.create(markdown: "Refused\n")
+        try await Task.sleep(for: .milliseconds(5))
+        _ = try await store.update(memo.id, markdown: "Refused, edited\n")
+        _ = try await store.setFavorite(memo.id, true)
+        await store.drained()
+        fake.verdict = { write in write.kind == .createItem ? .refused(refusal) : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        return (store, fake, cache, memo.id)
+    }
+
+    @Test(arguments: MarfaMemoStoreTests.refusals)
+    func aRefusedCreateStaysListedWithItsReason(refusal: Refusal) async throws {
+        let (store, _, cache, id) = try await refusedMemo(refusal)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let listed = try await store.list(matching: nil)
+        #expect(listed.map(\.id) == [id])
+        #expect(listed.first?.markdown == "Refused, edited\n")
+        #expect(listed.first?.favorite == true)
+        #expect(try await store.get(id)?.markdown == "Refused, edited\n")
+        let words = refusal.message.map { String($0.dropLast()) } ?? "invalid properties"
+        #expect(await store.notSent(id)?.contains(words) == true)
+        let problem = try #require(await store.status().problem)
+        #expect(problem.contains(words) && problem.contains("stays in Memos on this Mac"))
+        #expect(!problem.contains("saved"))
+
+        await store.freeze()
+        #expect(try await store.textLeftBehind() == nil)
+        #expect(try await store.allMemos().map(\.markdown) == ["Refused, edited\n"])
+        await store.thaw()
+    }
+
+    @Test func anEditSendsARefusedMemoAgainUnderItsID() async throws {
+        let (store, fake, cache, id) = try await refusedMemo(Self.refusals[0])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { _ in .accepted }
+        let saved = try await store.update(id, markdown: "Short enough\n", expecting: "Refused, edited\n")
+        #expect(saved.id == id && saved.markdown == "Short enough\n" && saved.favorite)
+        await store.drained()
+        #expect(await store.notSent(id) == nil)
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Short enough\n"])
+        #expect(try await fake.copy.items.get(id.marfaID)?.properties["body"]?.string == "Short enough\n")
+        #expect(try await fake.copy.queue.all().allSatisfy { $0.verdict == nil || $0.verdict == .accepted })
+
+        let (other, otherFake, otherCache, otherID) = try await refusedMemo(Self.refusals[1])
+        defer { try? FileManager.default.removeItem(at: otherCache) }
+        await #expect(throws: StorageError.self) {
+            _ = try await other.update(otherID, markdown: "Over a text never seen\n", expecting: "Refused\n")
+        }
+        otherFake.verdict = { _ in .accepted }
+        _ = try await other.setFavorite(otherID, false)
+        await other.drained()
+        #expect(try await other.list(matching: nil).map { [$0.markdown, "\($0.favorite)"] } == [["Refused, edited\n", "false"]])
+        #expect(await other.notSent(otherID) == nil)
+    }
+
+    @Test func deletingARefusedMemoLetsGoOfItsWrites() async throws {
+        let (store, fake, cache, id) = try await refusedMemo(Self.refusals[0])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        try await store.delete(id)
+        #expect(try await store.list(matching: nil).isEmpty)
+        #expect(await store.notSent(id) == nil)
+        #expect(try await !fake.copy.queue.all().contains { $0.itemId == id.marfaID })
+    }
+
+    /// Marfa deleted a memo with an edit on the way, and then refused the new memo that edit became. The text stays
+    /// listed, and nothing claims it was saved.
+    @Test func aLostEditWhoseNewMemoIsRefusedStaysListed() async throws {
+        let seeded = MarfaFixture.item("Open in the editor\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in
+            switch write.kind {
+            case .updateItem: .refused(MarfaFixture.gone)
+            case .createItem: .refused(Self.refusals[0])
+            default: .accepted
+            }
+        }
+        _ = try await store.update(id, markdown: "Edited before the delete\n")
+        await store.drained()
+        await store.drained()
+        let recovered = try #require(try await store.list(matching: nil).first { $0.markdown == "Edited before the delete\n" })
+        #expect(recovered.id != id)
+        #expect(await store.notSent(recovered.id)?.contains("The memo is too long") == true)
+        #expect(await store.status().problem?.contains("saved") == false)
+        await store.freeze()
+        #expect(try await store.textLeftBehind() == nil)
+        #expect(try await store.allMemos().contains { $0.markdown == "Edited before the delete\n" })
+        await store.thaw()
+    }
+
+    /// Memos keeps notes, and only notes: the place names no type, and the grant asks for no other.
+    @Test func thePlaceKeepsOnlyNotes() throws {
+        let place = MarfaFixture.place()
+        let encoded = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(place)) as? [String: Any])
+        #expect(Set(encoded.keys) == ["server", "tier", "tags", "store"])
+        #expect(place.sliceTypes == ["core.note"])
+        #expect(place.scopes.filter { !$0.hasPrefix("edge.") } == ["core.note:write", "core.file.image:write"])
+    }
+
+    @Test func tagsForNewMemosMayBeNoneButNeverFavorite() async throws {
+        #expect(MarfaPlace.defaultTags.isEmpty)
+        #expect(MarfaPlace.tags(from: "") == [])
+        #expect(MarfaPlace.tags(from: " , favorite ,") == [])
+        #expect(MarfaPlace.tags(from: "work, memo, work") == ["work", "memo"])
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        _ = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(tags: []), cache: cache, hasServer: true)
+        for tags in [[MarfaPlace.favoriteTag], ["memo", MarfaPlace.favoriteTag], [" "], ["work "]] {
+            #expect(throws: StorageError.self) { _ = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(tags: tags), cache: cache, hasServer: true) }
+            await #expect(throws: StorageError.self) { _ = try await MarfaMemoStore.open(place: MarfaFixture.place(tags: tags), server: nil, cache: cache) }
+        }
+    }
+
+    @Test func aSignInCountsOnlyWhenItApprovedEveryScope() throws {
+        let server = try #require(URL(string: "https://marfa.invalid"))
+        let needed = MarfaFixture.place().scopes
+        let narrow = MemoryKeychain()
+        let narrowed = try narrow.signIn(to: server, service: MarfaAccount.service, scopes: Array(needed.dropLast()))
+        #expect(!MarfaAccount.isGranted(narrowed))
+        #expect(try MarfaAccount.credential(server: server, keychain: narrow.keychain) == nil)
+
+        let full = MemoryKeychain()
+        let granted = try full.signIn(to: server, service: MarfaAccount.service, scopes: needed + ["offline_access"])
+        #expect(MarfaAccount.isGranted(granted))
+        #expect(try MarfaAccount.credential(server: server, keychain: full.keychain) != nil)
+    }
+
+    @Test func aKeychainThatCantBeReadIsNotTheSameAsNoSignIn() throws {
+        let server = try #require(URL(string: "https://marfa.invalid"))
+        let keychain = MemoryKeychain()
+        _ = try keychain.signIn(to: server, service: MarfaAccount.service, scopes: MarfaFixture.place().scopes)
+        keychain.failReads(with: errSecInteractionNotAllowed)
+        #expect(throws: MarfaAccount.KeychainUnreadable.self) {
+            _ = try MarfaAccount.credential(server: server, keychain: keychain.keychain)
+        }
+        #expect(MarfaAccount.KeychainUnreadable(underlying: MarfaFixture.offline).errorDescription?.contains("Unlock the keychain") == true)
+    }
+}
+
+/// Polls an actor's state that a background task settles.
+func waitUntil(timeout: Duration = .seconds(10), _ condition: @Sendable () async throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while try await !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("condition not met in \(timeout)")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+}

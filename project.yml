@@ -17,6 +17,9 @@ packages:
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: "3.1.0"
+  Marfa:
+    url: https://github.com/withmarfa/marfa-swift
+    exactVersion: "0.0.110"
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -25,6 +28,8 @@ settings:
     # Keeps a Debug build self-contained when the .app is copied out of the build folder.
     ENABLE_DEBUG_DYLIB: NO
     ENABLE_HARDENED_RUNTIME: YES
+    # The Marfa core ships arm64 slices only.
+    EXCLUDED_ARCHS: x86_64
     # Script sandboxing would block the editor phase's write into the bundle.
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     MARKETING_VERSION: "0.4.20"
@@ -55,6 +60,8 @@ targets:
           - Resources/MenuBarIcon.png
     dependencies:
       - package: KeyboardShortcuts
+      - package: Marfa
+        product: Marfa
     info:
       path: App/Info.plist
       properties:
@@ -67,9 +74,12 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHighResolutionCapable: true
         # memos://memo/<id> shows a memo.
+        # The bundle identifier as a scheme receives Marfa's sign-in approval.
         CFBundleURLTypes:
           - CFBundleURLName: $(MEMOS_APP_IDENTIFIER)
             CFBundleURLSchemes: [$(MEMOS_URL_SCHEME)]
+          - CFBundleURLName: $(MEMOS_APP_IDENTIFIER).marfa-sign-in
+            CFBundleURLSchemes: [$(MEMOS_APP_IDENTIFIER)]
     entitlements:
       path: App/Memos.entitlements
       properties:
@@ -120,6 +130,8 @@ targets:
       - path: Tests
     dependencies:
       - target: Memos
+      - package: Marfa
+        product: MarfaTesting
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MEMOS_APP_IDENTIFIER).tests

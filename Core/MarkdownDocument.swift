@@ -8,7 +8,7 @@ enum MarkdownDocument {
     static func encode(_ memo: Memo) throws -> Data {
         var metadata = memo
         metadata.markdown = ""
-        let object = try JSONSerialization.jsonObject(with: JSONMemoStore.encodeMemos([metadata])) as! [String: Any]
+        let object = try JSONSerialization.jsonObject(with: MemoFile.encode([metadata])) as! [String: Any]
         var fields = (object["memos"] as! [[String: Any]])[0]
         fields.removeValue(forKey: "markdown")
         let header = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
@@ -36,7 +36,7 @@ enum MarkdownDocument {
         let remaining = lines.enumerated().filter { $0.offset != line.offset }.map { String($0.element) }.joined(separator: newline)
         fields["markdown"] = remaining.isEmpty ? body : "---\(newline)\(remaining)---\(newline)\(body)"
         let data = try JSONSerialization.data(withJSONObject: ["memos": [fields]])
-        guard let memo = try JSONMemoStore.decodeMemos(data).first else {
+        guard let memo = try MemoFile.decode(data).first else {
             throw StorageError.invalid("A Markdown file has no Memos metadata.")
         }
         return memo

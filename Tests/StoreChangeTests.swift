@@ -74,6 +74,9 @@ actor ChangeableStore: MemoStore {
         return try update(id, markdown: markdown)
     }
 
+    /// The next write with a baseline fails as `recovery`, and the create that follows runs at once.
+    func failNextUpdate(_ recovery: Recovery) { self.recovery = recovery }
+
     func delayRecovery(_ recovery: Recovery) {
         self.recovery = recovery
         delayingCreate = true
@@ -360,5 +363,44 @@ actor ChangeableStore: MemoStore {
         #expect(editor.documentID == other.id.uuidString)
         #expect(editor.text == other.markdown)
         #expect(editor.generation == 2)
+    }
+}
+
+/// Append to Memo never drops the text it was given: a memo that changed or went since it was read gets the text in
+/// a new memo, as a save from the window does, and the message says what happened.
+@Suite struct AppendToMemoTests {
+    private let memo = Memo(id: UUID(), markdown: "Shopping\n", favorite: false, createdAt: .now, updatedAt: .now)
+
+    @Test func textIsAddedToTheMemo() async throws {
+        let store = ChangeableStore([memo])
+        let (saved, message) = try await MemoIntents.append("Milk", to: memo.id, in: store)
+        #expect(saved.id == memo.id && saved.markdown == "Shopping\n\nMilk\n")
+        #expect(message == nil)
+    }
+
+    @Test func textForAMemoThatChangedElsewhereIsKeptInANewMemo() async throws {
+        let store = ChangeableStore([memo])
+        await store.failNextUpdate(.conflict)
+        let (saved, message) = try await MemoIntents.append("Milk", to: memo.id, in: store)
+        #expect(saved.id != memo.id && saved.markdown == "Shopping\n\nMilk\n")
+        #expect(await store.memos.first { $0.id == memo.id }?.markdown == "Shopping\n")
+        #expect(message?.contains("changed elsewhere") == true && message?.contains("new memo") == true)
+    }
+
+    @Test func textForAMemoDeletedWhileAddingIsKeptInANewMemo() async throws {
+        let store = ChangeableStore([memo])
+        await store.failNextUpdate(.missing)
+        let (saved, message) = try await MemoIntents.append("Milk", to: memo.id, in: store)
+        #expect(saved.markdown == "Shopping\n\nMilk\n")
+        #expect(await store.memos.map(\.id) == [saved.id])
+        #expect(message?.contains("deleted") == true && message?.contains("new memo") == true)
+    }
+
+    @Test func textForAMemoThatIsGoneIsKeptInANewMemo() async throws {
+        let store = ChangeableStore([])
+        let (saved, message) = try await MemoIntents.append("Milk", to: memo.id, in: store)
+        #expect(saved.markdown == "Milk\n")
+        #expect(await store.memos.map(\.id) == [saved.id])
+        #expect(message?.contains("new memo") == true)
     }
 }
