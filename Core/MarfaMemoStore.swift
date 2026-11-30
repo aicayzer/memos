@@ -93,8 +93,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     /// Memos whose lost text became a new memo, old ID to new, until the app takes them.
     private var recreated: [Memo.ID: Memo.ID] = [:]
-    /// Refused writes whose text is already elsewhere, or that the person deleted, but which the queue couldn't let
-    /// go of yet because a write still waits behind them. They count for nothing and are let go of later.
+    /// Refused or held writes whose text is already elsewhere, or that the person deleted, but which the queue
+    /// couldn't let go of yet: a write still waits behind them, or withdrawing needs the server. They count for
+    /// nothing and are let go of later, while the app runs.
     private var lettingGo: Set<String> = []
 
     init(copy: WorkingCopy, place: MarfaPlace, cache: URL, hasServer: Bool) throws {
