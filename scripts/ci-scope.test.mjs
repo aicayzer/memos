@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { needsBuild } from './ci-scope.mjs'
 
 test('prose, design, records and ignore rules need no build', () => {
@@ -20,4 +25,27 @@ test('a file the build reads keeps the lanes', () => {
 
 test('an empty diff keeps the lanes', () => {
   assert.equal(needsBuild([]), true)
+})
+
+// A push to main keeps every lane, whatever the commit touches and whatever
+// the event carries as its base.
+const script = fileURLToPath(new URL('./ci-scope.mjs', import.meta.url))
+
+function scope(env) {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-scope-'))
+  const output = join(dir, 'output')
+  try {
+    execFileSync(process.execPath, [script], {
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, ...env },
+    })
+    return readFileSync(output, 'utf8').trim()
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+}
+
+test('a push or a manual run keeps every lane', () => {
+  assert.equal(scope({ EVENT: 'push' }), 'build=true')
+  assert.equal(scope({ EVENT: 'push', BASE: 'abc', HEAD: 'def' }), 'build=true')
+  assert.equal(scope({ EVENT: 'workflow_dispatch' }), 'build=true')
 })
