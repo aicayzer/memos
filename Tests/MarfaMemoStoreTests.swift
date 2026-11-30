@@ -951,6 +951,76 @@ final class Flag: Sendable {
         #expect(place.scopes.contains("edge.references:write"))
     }
 
+    /// The first refresh reads the queue, then waits. The second create finishes and counts both writes. The first
+    /// refresh then resumes and must leave that count alone.
+    @Test func anOlderRefreshDoesNotReplaceANewerCount() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let hold = RefreshHold()
+        defer { hold.resume() }
+        await store.setRefreshPause { await hold.pause() }
+        async let first = store.create(markdown: "First\n")
+        await hold.untilPaused()
+        let second = try await store.create(markdown: "Second\n")
+        #expect(await store.status().unsent == 2)
+        #expect(await store.status().waiting == 2)
+        #expect(second.markdown == "Second\n")
+        hold.resume()
+        let saved = try await first
+        #expect(saved.markdown == "First\n")
+        let status = await store.status()
+        #expect(status.unsent == 2)
+        #expect(status.waiting == 2)
+        let queued = try await store.copy.queue.all()
+        #expect(queued.contains { Self.body(of: $0) == "First\n" })
+        #expect(queued.contains { Self.body(of: $0) == "Second\n" })
+        await store.setRefreshPause(nil)
+        await store.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// The follow is not started. The fake copy refuses the image, the create throws, and the queued text still counts.
+    @Test func aCreateWhoseImageCantBeAttachedStillCounts() async throws {
+        let png = MarfaFixture.png(4)
+        let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: false)
+        #expect(try await store.save(png).path == path)
+        let typed = "Typed\n\n![](\(path))\n"
+        await #expect(throws: (any Error).self) { _ = try await store.create(markdown: typed) }
+        let status = await store.status()
+        #expect(status.unsent == 1)
+        #expect(status.waiting == 1)
+        #expect(try await fake.copy.queue.all().contains { Self.body(of: $0) == typed })
+        await store.close()
+    }
+
+    /// The same failure on an edit: the text is queued, the image is refused, and the count includes the edit.
+    @Test func anEditWhoseImageCantBeAttachedStillCounts() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let png = MarfaFixture.png(5)
+        let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
+        let fake = WorkingCopy.fake(items: [seeded], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: false)
+        #expect(try await store.save(png).path == path)
+        let id = try #require(UUID(uuidString: seeded.id))
+        let typed = "Typed\n\n![](\(path))\n"
+        await #expect(throws: (any Error).self) {
+            _ = try await store.update(id, markdown: typed, expecting: "Seeded\n")
+        }
+        let status = await store.status()
+        #expect(status.unsent == 1)
+        #expect(status.waiting == 1)
+        #expect(try await fake.copy.queue.all().contains { Self.body(of: $0) == typed })
+        await store.close()
+    }
+
     static let refusals = [Refusal(reason: "validation", code: "too_large", message: "The memo is too long."),
                            Refusal(reason: "invalid_properties", code: "invalid_properties", message: nil)]
 
@@ -1137,6 +1207,56 @@ final class Flag: Sendable {
             _ = try MarfaAccount.credential(server: server, keychain: keychain.keychain)
         }
         #expect(MarfaAccount.KeychainUnreadable(underlying: MarfaFixture.offline).errorDescription?.contains("Unlock the keychain") == true)
+    }
+}
+
+/// The first caller waits until `resume()`. Later callers return at once.
+private final class RefreshHold: Sendable {
+    private struct State {
+        var holding: CheckedContinuation<Void, Never>?
+        var entered: CheckedContinuation<Void, Never>?
+        var paused = false
+        var resumed = false
+    }
+
+    private let state = Mutex(State())
+
+    func pause() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (pass, entered) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+                if state.paused { return (true, nil) }
+                state.paused = true
+                let entered = state.entered
+                state.entered = nil
+                if state.resumed { return (true, entered) }
+                state.holding = cont
+                return (false, entered)
+            }
+            // Off this call, so the store suspends before the test starts the next create.
+            if let entered { Task { entered.resume() } }
+            if pass { cont.resume() }
+        }
+    }
+
+    func untilPaused() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let already = state.withLock { state -> Bool in
+                if state.paused { return true }
+                state.entered = cont
+                return false
+            }
+            if already { cont.resume() }
+        }
+    }
+
+    func resume() {
+        let holding = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.resumed = true
+            let holding = state.holding
+            state.holding = nil
+            return holding
+        }
+        holding?.resume()
     }
 }
 

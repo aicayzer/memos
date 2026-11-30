@@ -157,6 +157,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var tagOrImageWrites: Set<String> = []
     /// The favorite Marfa holds for each memo whose last favorite change it refused or holds back, by item.
     private var favoriteNotSaved: [String: Bool] = [:]
+    /// Nil in the app. A test holds a refresh here once that refresh has read the queue.
+    private var refreshPause: (@Sendable () async -> Void)?
+    /// The newest refresh. An older one writes nothing once this has moved on.
+    private var refreshGeneration = 0
     /// Set while the copy holds another tier than the place's, until a fill for the place ends.
     private var restoring = false
     private var problem: String?
@@ -513,9 +517,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     /// Queues a new memo, under a new ID unless `id` names one, with its title, its creation date as `occurred_at`,
     /// and its images.
-    private func queueCreate(_ markdown: String, favorite: Bool, createdAt: Date, id given: UUID? = nil) async throws -> UUID {
+    private func queueCreate(_ markdown: String, favorite: Bool, createdAt: Date, id given: UUID? = nil,
+                             countFailedImage: Bool = true) async throws -> UUID {
         let id = try await queueItem(markdown, favorite: favorite, createdAt: createdAt, id: given)
-        try await attach(ImageReference.references(in: markdown), to: id)
+        try await attachQueued(ImageReference.references(in: markdown), to: id, countFailure: countFailedImage)
         return id
     }
 
@@ -580,7 +585,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         // keeps both texts if its own changed since, where the type's merge policy keeps both copies of `body`.
         _ = try await copy.items.updateAsRead(id.marfaID, Edit(properties: Self.edit(markdown, of: item), baseVersion: item.version))
         let added = ImageReference.references(in: markdown).subtracting(ImageReference.references(in: current.markdown))
-        try await attach(added, to: id)
+        try await attachQueued(added, to: id)
         observed[id] = markdown
         requestDrain()
         let memo = try await queuedMemo(id, markdown: markdown, favorite: current.favorite)
@@ -1024,13 +1029,23 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         return "Marfa didn't accept a change (\(refusal.reason.replacingOccurrences(of: "_", with: " ")))."
     }
 
+    /// Sets the test pause. Nil in the app.
+    func setRefreshPause(_ pause: (@Sendable () async -> Void)?) {
+        refreshPause = pause
+    }
+
     /// Counts the queue: every write Marfa hasn't taken, those that can still go, and those that can't, by why.
     /// `status` reads this cache, so a method that changes the queue awaits this before it returns. The follow
     /// refreshes too, once the copy reports the change, and that report can arrive after the method has returned.
+    /// An older refresh writes nothing once a newer one has started, so its read cannot replace that count.
     private func refreshUnsent() async {
-        guard let all = try? await copy.queue.all() else { return }
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let all = try? await copy.queue.all()
+        if let refreshPause { await refreshPause() }
+        guard generation == refreshGeneration, let all else { return }
         let writes = all.filter { !lettingGo.contains($0.id) }
-        unsent = writes.filter {
+        let unsent = writes.filter {
             switch $0.verdict {
             case nil, .blocked?: true
             default: false
@@ -1038,6 +1053,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }.count
         let byID = Dictionary(writes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let refusedItems = await refusedCreates(in: writes)
+        guard generation == refreshGeneration else { return }
         var stuck: [MarfaStatus.Stuck: Int] = [:]
         var waiting = 0
         var shown: Set<String> = []
@@ -1049,10 +1065,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 waiting += 1
             }
         }
-        self.stuck = stuck
+        let favoriteNotSaved = Self.favoritesNotSaved(in: writes)
+        self.unsent = unsent
         self.waiting = waiting
-        tagOrImageWrites = shown
-        favoriteNotSaved = Self.favoritesNotSaved(in: writes)
+        self.stuck = stuck
+        self.tagOrImageWrites = shown
+        self.favoriteNotSaved = favoriteNotSaved
     }
 
     /// Why a write can't go to Marfa, or nil when it can or Marfa took it. A write waiting behind another can't go
@@ -1134,18 +1152,14 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// Brings a memo from this Mac in. A memo the filled copy holds is reconciled with it by `TextRule`, against
     /// `base`, the body Marfa had when the memos last left it, when that is known. Every other memo is created under
     /// a new ID, so no create ever names an ID Marfa may hold out of the copy's sight. Nothing is sent until the
-    /// conversion is committed.
+    /// conversion is committed. The queue is counted when the store starts, not once for each memo.
     func bring(_ memo: Memo, base: String?) async throws -> Brought {
         guard memo.id.isVersion7, let item = try await held(memo.id), let current = self.memo(of: item) else {
-            let id = try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt)
-            await refreshUnsent()
-            return .created(id)
+            return .created(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt, countFailedImage: false))
         }
         switch TextRule.decide(here: memo.markdown, there: current.markdown, base: base) {
         case .keepApart:
-            let id = try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt)
-            await refreshUnsent()
-            return .keptBoth(id)
+            return .keptBoth(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt, countFailedImage: false))
         case .nothing:
             return .keptMarfa
         case .write:
@@ -1154,7 +1168,6 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if memo.favorite, !current.favorite { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: memo.id.marfaID) }
         if !memo.favorite, current.favorite { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: memo.id.marfaID) }
         try await attach(ImageReference.references(in: memo.markdown), to: memo.id)
-        await refreshUnsent()
         return .updated
     }
 
@@ -1214,6 +1227,15 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     func removeOrphans(keeping used: Set<String>) {
         // An image is an item in Marfa that other devices may still show, so the app never deletes one.
+    }
+
+    /// Attaches images after the memo's text is queued. A failure still counts that text, then throws, unless the
+    /// caller is about to discard the copy.
+    private func attachQueued(_ paths: Set<String>, to id: UUID, countFailure: Bool = true) async throws {
+        do { try await attach(paths, to: id) } catch {
+            if countFailure { await refreshUnsent() }
+            throw error
+        }
     }
 
     private func attach(_ paths: Set<String>, to id: UUID) async throws {
