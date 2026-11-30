@@ -1,4 +1,6 @@
 import Foundation
+import Marfa
+import MarfaTesting
 import Synchronization
 import Testing
 @testable import Memos
@@ -74,10 +76,10 @@ import Testing
     }
 
     @Test func offlineCountsTheChangesToSend() {
-        let content = Self.content(MarfaStatus(connection: .offline, unsent: 3))
+        let content = Self.content(MarfaStatus(connection: .offline, unsent: 3, waiting: 3))
         #expect(content.status == StorageContent.Status(text: "Offline, 3 changes to send", light: .orange))
         #expect(content.storageFooter == "Your changes are safe on this Mac and send when Marfa answers.")
-        #expect(Self.content(MarfaStatus(connection: .offline, unsent: 1)).status?.text == "Offline, 1 change to send")
+        #expect(Self.content(MarfaStatus(connection: .offline, unsent: 1, waiting: 1)).status?.text == "Offline, 1 change to send")
     }
 
     @Test func offlineWithNothingToSendSaysOnlyOffline() {
@@ -87,8 +89,8 @@ import Testing
     }
 
     @Test func changesGoingToMarfaShowAsSending() {
-        #expect(Self.content(MarfaStatus(connection: .following, unsent: 2)).status == StorageContent.Status(text: "Sending 2 changes…"))
-        #expect(Self.content(MarfaStatus(connection: .following, unsent: 1)).status?.text == "Sending 1 change…")
+        #expect(Self.content(MarfaStatus(connection: .following, unsent: 2, waiting: 2)).status == StorageContent.Status(text: "Sending 2 changes…"))
+        #expect(Self.content(MarfaStatus(connection: .following, unsent: 1, waiting: 1)).status?.text == "Sending 1 change…")
         #expect(Self.content(MarfaStatus(connection: .connecting, unsent: 0)).status?.text == "Connecting…")
         #expect(Self.content(nil).status?.text == "Connecting…")
     }
@@ -104,10 +106,91 @@ import Testing
         #expect(all.heldLines.count == 3)
     }
 
-    @Test func heldChangesAreNotCountedAsWaitingToSend() {
-        // Two of the four queued changes are held, so only two wait for Marfa.
-        let status = MarfaStatus(connection: .offline, unsent: 4, stuck: [.heldBack: 1, .signIn: 1])
-        #expect(Self.content(status).status?.text == "Offline, 2 changes to send")
+    /// A dead write isn't among the unsent, so the count comes from the store, which counts each write that can still go.
+    @Test func aChangeThatCantBeSentIsNotCountedAsOneToSend() async throws {
+        let accepted = MarfaFixture.item("Accepted\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [accepted])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: accepted.id))
+        _ = try await store.get(id)
+        fake.verdict = { $0.kind == .createItem ? .dead : nil }
+        _ = try await store.create(markdown: "Given up\n")
+        await store.drained()
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline)))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Edited offline\n")
+        await store.drained()
+        try await waitUntil { await store.status().connection == .offline }
+        let content = Self.content(await store.status())
+        #expect(content.status == StorageContent.Status(text: "Offline, 1 change to send", light: .orange))
+        #expect(content.heldLines == ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."])
+    }
+
+    /// A key spent by a contract change is sent again only under a fresh key, which Memos asks for after the next sign-in.
+    @Test func aChangeOnASpentKeyWaitsForASignInAndIsReleasedAfterIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "storage-spent-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let noteType = try await MarfaFixture.noteType()
+        let released = Mutex<[BlockedReason]>([])
+        let fakes = Mutex<[FakeCopy]>([])
+        let calls = MarfaMemoStore.CopyCalls(sliceTier: { _ in nil }, fill: { _, _, _ in }, release: { _, reason in
+            released.withLock { $0.append(reason) }
+            return 1
+        })
+        let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
+            let fake = WorkingCopy.fake(items: [], itemTypes: [noteType])
+            fake.verdict = { $0.kind == .createItem ? .blocked(reason: .keySpent) : .accepted }
+            fakes.withLock { $0.append(fake) }
+            return try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true, calls: calls)
+        })
+        _ = try await library.convertToMarfa(server: "https://marfa.invalid")
+        _ = try await library.create(markdown: "On a spent key\n")
+        let first = try #require(try await library.marfaStore())
+        await first.drained()
+        let status = try #require(await library.marfaStatus())
+        #expect(status.stuck == [.signIn: 1])
+        let content = Self.content(status)
+        #expect(content.heldLines == ["1 change is waiting. Sign in again to send it."])
+        #expect(content.status?.needsSignIn == true)
+        #expect(released.withLock { $0 }.isEmpty)
+
+        await library.signedIn()
+        #expect(released.withLock { $0 } == [.keySpent])
+        #expect(try await library.marfaStore() !== first)
+        #expect(fakes.withLock { $0.count } == 2)
+    }
+
+    @Test func signingInAgainAlwaysStartsANewSignIn() {
+        #expect(MarfaSignInSheet.step(withCode: false, purpose: .again) { true } == .browser)
+        #expect(MarfaSignInSheet.step(withCode: true, purpose: .again) { true } == .code)
+        #expect(MarfaSignInSheet.step(withCode: false, purpose: .move) { true } == .kept)
+        #expect(MarfaSignInSheet.step(withCode: false, purpose: .move) { false } == .browser)
+        #expect(MarfaSignInSheet.step(withCode: true, purpose: .move) { true } == .code)
+    }
+
+    @Test func aRefusedSignInWithNothingWaitingAsksOnlyToSignInAgain() {
+        let content = Self.content(MarfaStatus(connection: .needsSignIn, unsent: 0))
+        #expect(content.status == StorageContent.Status(text: "Sign in to Marfa again.", light: .orange, needsSignIn: true))
+    }
+
+    @Test func changesToTagsOrImagesMarfaRefusedGetTheirOwnLine() {
+        let one = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.tagsOrImages: 1]))
+        #expect(one.heldLines == ["Marfa didn't accept 1 change to a memo's tags or images."])
+        #expect(one.status == StorageContent.Status(text: "1 change not sent", light: .orange))
+        let two = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.tagsOrImages: 2]))
+        #expect(two.heldLines == ["Marfa didn't accept 2 changes to memos' tags or images."])
+    }
+
+    @Test func aCopyBeingFilledAgainSaysSo() {
+        let following = Self.content(MarfaStatus(connection: .following, unsent: 0, restoring: .library))
+        #expect(following.status == StorageContent.Status(text: "Getting your library from Marfa…"))
+        #expect(following.restoringLine == nil)
+        let offline = Self.content(MarfaStatus(connection: .offline, unsent: 0, restoring: .feed))
+        #expect(offline.status?.text == "Offline")
+        #expect(offline.restoringLine == "Memos shows your feed again once it reaches Marfa.")
+        let signIn = Self.content(MarfaStatus(connection: .needsSignIn, unsent: 0, restoring: .library))
+        #expect(signIn.restoringLine == "Memos shows your library again after you sign in.")
     }
 
     @Test func changesThatCantBeSentAreTheStatusNotUpToDate() {
@@ -116,7 +199,8 @@ import Testing
         let refused = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.refused: 2]))
         #expect(refused.status == StorageContent.Status(text: "2 changes not sent", light: .orange))
         let all = Self.content(MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .heldBack: 1, .signIn: 1]))
-        #expect(all.status == StorageContent.Status(text: "4 changes not sent", light: .orange))
+        // One of them waits for a sign-in, so Settings offers it.
+        #expect(all.status == StorageContent.Status(text: "4 changes not sent", light: .orange, needsSignIn: true))
         #expect(all.heldLines.count == 3)
         // Up to date only when nothing is unsent or held.
         #expect(Self.content(MarfaStatus(connection: .following, unsent: 0)).status?.text == "Up to date")

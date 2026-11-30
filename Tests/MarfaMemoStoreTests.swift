@@ -36,10 +36,11 @@ enum MarfaFixture {
     static func date(_ text: String) throws -> Date { try Date(text, strategy: .iso8601) }
 
     /// A store over a fake copy that drains as if a server were there.
-    static func store(items: [Item] = [], place: MarfaPlace = place()) async throws -> (MarfaMemoStore, FakeCopy, URL) {
+    static func store(items: [Item] = [], place: MarfaPlace = place(),
+                      calls: MarfaMemoStore.CopyCalls = .copy) async throws -> (MarfaMemoStore, FakeCopy, URL) {
         let fake = WorkingCopy.fake(items: items, itemTypes: [try await noteType()])
         let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
-        let store = try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
+        let store = try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true, calls: calls)
         await store.start()
         return (store, fake, cache)
     }
@@ -670,14 +671,15 @@ final class Flag: Sendable {
     }
 
     /// A change that stays in the queue because Marfa refused it, holds it back for a reason only a release clears, or
-    /// waits for the person to sign in again is counted by why, with the changes waiting behind it, and said in words.
+    /// waits for the person to sign in again, which a spent key does too, is counted by why, with the changes waiting
+    /// behind it, and said in words.
     @Test(.timeLimit(.minutes(1)), arguments: [
         (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."]),
         (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."]),
         // The edit behind a dead create is refused unsent, and kept as a memo of its own.
         (.dead, [.heldBack: 1], ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."]),
         (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes are waiting. Sign in again to send them."]),
-        (.blocked(reason: .keySpent), [:], []),
+        (.blocked(reason: .keySpent), [.signIn: 2], ["2 changes are waiting. Sign in again to send them."]),
     ])
     func changesThatCantBeSentAreCountedByWhy(create: Verdict, stuck: [MarfaStatus.Stuck: Int], lines: [String]) async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
@@ -974,6 +976,46 @@ final class Flag: Sendable {
         #expect(try await store.textLeftBehind() == nil)
         #expect(try await store.allMemos().contains { $0.markdown == "Edited before the delete\n" })
         await store.thaw()
+    }
+
+    // MARK: Tags and images Marfa won't take
+
+    @Test func aRefusedFavoriteIsCountedApartShownAsNotSavedAndLetGoOnceShown() async throws {
+        let accepted = MarfaFixture.item("Accepted\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [accepted])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: accepted.id))
+        fake.verdict = { $0.kind == .addTag ? .refused(Refusal(reason: "validation", code: "invalid_tag", message: "Tags can't change.")) : .accepted }
+        _ = try await store.setFavorite(id, true)
+        await store.drained()
+        let status = await store.status()
+        #expect(status.stuck == [.tagsOrImages: 1])
+        #expect(status.stuckLines == ["Marfa didn't accept 1 change to a memo's tags or images."])
+        #expect(try await store.get(id)?.favorite == false)
+        #expect(await store.notSent(id) == "Marfa didn't accept the change to this memo's favorite.")
+
+        await store.letGoOfShown(status.letGoOnceShown)
+        #expect(await store.status().stuck.isEmpty)
+        #expect(await store.status().letGoOnceShown.isEmpty)
+        #expect(try await fake.copy.queue.all().isEmpty)
+        #expect(await store.notSent(id) == nil)
+    }
+
+    @Test func aHeldFavoriteShowsWhatMarfaHolds() async throws {
+        let accepted = MarfaFixture.item("Accepted\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [accepted])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: accepted.id))
+        fake.verdict = { $0.kind == .addTag ? .blocked(reason: .failingAlone) : .accepted }
+        _ = try await store.setFavorite(id, true)
+        await store.drained()
+        #expect(await store.status().stuck == [.tagsOrImages: 1])
+        #expect(try await store.get(id)?.favorite == false)
+        #expect(try await store.list(matching: nil).first?.favorite == false)
+
+        await store.letGoOfShown(await store.status().letGoOnceShown)
+        #expect(await store.status().stuck.isEmpty)
+        #expect(try await store.get(id)?.favorite == false)
     }
 
     /// Memos keeps notes, and only notes: the place names no type, and the grant asks for no other.

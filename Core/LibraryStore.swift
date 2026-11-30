@@ -221,6 +221,20 @@ actor LibraryStore: MemoStore, ImageStore {
         await store.close()
     }
 
+    /// Opens the copy with the new sign-in and releases, each under a fresh key, the writes whose key a contract change
+    /// spent, which only a new sign-in may send.
+    func signedIn() async {
+        await reconnectMarfa()
+        guard let store = try? await marfaStore() else { return }
+        await store.releaseSpentKeys()
+    }
+
+    /// Lets go of the refused or held changes to tags and images that Settings has shown.
+    func letGoOfShownMarfaChanges(_ ids: Set<String>) async {
+        guard let store = try? await marfaStore() else { return }
+        await store.letGoOfShown(ids)
+    }
+
     /// Sets the tags new memos get. Memos already there keep theirs. The tags are validated as when moving in.
     func setNewMemoTags(_ tags: [String]) throws -> StorageStatus {
         try MarfaPlace.check(tags: tags)
@@ -239,7 +253,9 @@ actor LibraryStore: MemoStore, ImageStore {
     /// Chooses whether the memos shown, and new ones, are the Library's or the Feed's. Nothing moves in Marfa: the
     /// copy is filled again for the other tier with the hydration it was made with, which keeps every queued write,
     /// so a memo with text still on its way stays in the queue and reaches Marfa where it is. Only then do the
-    /// manifest and the store take the new place, together. Where the copy can't be filled, nothing changes.
+    /// manifest and the store take the new place, together. Where the copy can't be filled, nothing changes, and a
+    /// fill that fails partway is filled for the place again. Choosing the place the memos are already in fills a copy
+    /// left holding another.
     func setPlace(_ tier: MarfaPlace.Tier) async throws -> StorageStatus {
         guard !placing else { throw StorageError.invalid("Memos is already changing where memos are kept. Try again when it finishes.") }
         placing = true
@@ -247,8 +263,16 @@ actor LibraryStore: MemoStore, ImageStore {
         guard let store = try await marfaStore() else { throw Self.notInMarfa }
         let old = store.place
         guard try locked({ try committed() }).marfa == old else { throw StorageError.changedDuringConversion }
-        guard old.tier != tier else { return try status() }
-        try await refill(store, tier)
+        guard old.tier != tier else {
+            try await store.repair()
+            return try status()
+        }
+        do {
+            try await refill(store, tier)
+        } catch {
+            await store.restore()
+            throw error
+        }
         let status: StorageStatus
         do {
             status = try locked {
@@ -265,7 +289,7 @@ actor LibraryStore: MemoStore, ImageStore {
             }
         } catch {
             // The copy was filled for the new tier but the place didn't change, so put it back.
-            try? await refill(store, old.tier)
+            do { try await refill(store, old.tier) } catch { await store.restore() }
             throw error
         }
         await store.placeChanged()

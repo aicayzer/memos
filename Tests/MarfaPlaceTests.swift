@@ -5,6 +5,45 @@ import Synchronization
 import Testing
 @testable import Memos
 
+/// Stands in for the copy's slice, which a fake copy doesn't keep. As in the core, a fill writes its tier in the step
+/// that clears the slice, so a fill that fails after it started leaves the new tier.
+final class SliceStandIn: Sendable {
+    enum Failure: Sendable { case none, beforeStart, afterStart }
+
+    private struct State {
+        var tier: SliceTier?
+        var fills: [MarfaPlace.Tier] = []
+        var failure = Failure.none
+        var always = false
+    }
+
+    private let state: Mutex<State>
+
+    init(tier: SliceTier?) { state = Mutex(State(tier: tier)) }
+
+    var tier: SliceTier? { state.withLock { $0.tier } }
+    var fills: [MarfaPlace.Tier] { state.withLock { $0.fills } }
+
+    /// Makes the next fill fail, or every fill while `always`.
+    func fail(_ failure: Failure, always: Bool = false) { state.withLock { $0.failure = failure; $0.always = always } }
+
+    var calls: MarfaMemoStore.CopyCalls {
+        MarfaMemoStore.CopyCalls(sliceTier: { _ in self.tier }, fill: { _, _, tier in try self.fill(tier) },
+                                 release: { _, _ in 0 })
+    }
+
+    private func fill(_ tier: MarfaPlace.Tier) throws {
+        let failure = state.withLock { state in
+            state.fills.append(tier)
+            let failure = state.failure
+            if !state.always { state.failure = .none }
+            if failure != .beforeStart { state.tier = SliceTier(tier.marfa) }
+            return failure
+        }
+        if failure != .none { throw MarfaFixture.offline }
+    }
+}
+
 /// Changing the place and the tags for new memos while the memos are in Marfa.
 @Suite struct MarfaPlaceTests {
     private static let server = "https://marfa.invalid"
@@ -75,7 +114,9 @@ import Testing
 
     // MARK: Place
 
-    @Test func aPlaceChangeKeepsTheQueuedWriteAndStartsFromTheNewPlace() async throws {
+    /// The refill is a stand-in here, so this checks only what the library does around it: the queue is left alone,
+    /// and the memos shown and new memos follow the new place. `MarfaLiveTests` checks that a real refill keeps the write.
+    @Test func aPlaceChangeLeavesTheQueueAloneAndShowsAndWritesTheNewPlace() async throws {
         let (store, root) = try await library()
         defer { try? FileManager.default.removeItem(at: root) }
         let memo = try await store.create(markdown: "Still on its way\n")
@@ -163,6 +204,92 @@ import Testing
         let error = await #expect(throws: StorageError.self) { try await store.refill(tier: .feed) }
         #expect(error?.localizedDescription == "Memos can't reach Marfa right now, and needs it to change where memos are kept. Nothing has changed.")
         #expect(store.place.tier == .library)
+    }
+
+    // MARK: A copy left holding another place
+
+    @Test func aCopyLeftHoldingAnotherPlaceIsFilledAgainWhenItOpens() async throws {
+        // A crash between the fill and the manifest write leaves the copy filled for the feed under a library place.
+        let slice = SliceStandIn(tier: .feed)
+        let (store, _, cache) = try await MarfaFixture.store(calls: slice.calls)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        try await waitUntil { slice.tier == .library }
+        #expect(slice.fills == [.library])
+        try await waitUntil { await store.status().restoring == nil }
+        #expect(store.place.tier == .library)
+    }
+
+    @Test func offlineTheCopyIsFilledAgainWhenMarfaAnswers() async throws {
+        let slice = SliceStandIn(tier: .feed)
+        slice.fail(.beforeStart, always: true)
+        let (store, fake, cache) = try await MarfaFixture.store(items: [MarfaFixture.item("In the library\n")], calls: slice.calls)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline)))
+        try await waitUntil { !slice.fills.isEmpty }
+        try await waitUntil { await store.status().connection == .offline }
+        #expect(await store.status().restoring == .library)
+        // Memos that aren't all there can't be copied out.
+        await #expect(throws: StorageError.self) { try await store.allMemos() }
+
+        slice.fail(.none)
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        try await waitUntil { await store.status().restoring == nil }
+        #expect(slice.tier == .library)
+        #expect(try await store.allMemos().count == 1)
+    }
+
+    @Test func aPlaceChangeWhoseFillFailsAfterItStartedPutsThePlaceBack() async throws {
+        let slice = SliceStandIn(tier: .library)
+        let (store, fake, cache) = try await MarfaFixture.store(calls: slice.calls)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        try await waitUntil { await store.status().connection == .following }
+        slice.fail(.afterStart)
+        let error = await #expect(throws: StorageError.self) { try await store.refill(tier: .feed) }
+        let words = try #require(error?.localizedDescription)
+        #expect(!words.contains("Nothing has changed."))
+        #expect(words.hasSuffix("Memos is getting your library again, and shows its memos when that finishes."))
+        try await waitUntil { await store.status().restoring == nil }
+        #expect(slice.fills == [.feed, .library])
+        #expect(slice.tier == .library)
+        #expect(store.place.tier == .library)
+    }
+
+    @Test func aPlaceChangeWhoseFillFailsBeforeItStartsChangesNothing() async throws {
+        let slice = SliceStandIn(tier: .library)
+        let (store, fake, cache) = try await MarfaFixture.store(calls: slice.calls)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        try await waitUntil { await store.status().connection == .following }
+        slice.fail(.beforeStart)
+        let error = await #expect(throws: StorageError.self) { try await store.refill(tier: .feed) }
+        #expect(error?.localizedDescription.hasSuffix("Nothing has changed.") == true)
+        #expect(slice.fills == [.feed])
+        #expect(await store.status().restoring == nil)
+    }
+
+    @Test func choosingTheSamePlaceFillsACopyThatHoldsAnother() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-place-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let noteType = try await MarfaFixture.noteType()
+        // The fill that runs when the copy opens can't reach Marfa, so the copy still holds the feed.
+        let slice = SliceStandIn(tier: .feed)
+        slice.fail(.beforeStart, always: true)
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
+            try MarfaMemoStore(copy: WorkingCopy.fake(items: [], itemTypes: [noteType]).copy, place: place, cache: cache, hasServer: true,
+                               calls: slice.calls)
+        })
+        _ = try await store.convertToMarfa(server: Self.server)
+        try await waitUntil { !slice.fills.isEmpty }
+        let marfa = try #require(try await store.marfaStore())
+        try await waitUntil { await marfa.status().restoring == .library }
+
+        slice.fail(.none)
+        let status = try await store.setPlace(.library)
+        #expect(status.marfa?.tier == .library)
+        #expect(slice.tier == .library)
+        #expect(await marfa.status().restoring == nil)
     }
 
     @Test func aRefusedMemoStaysAMemoAfterThePlaceChanges() async throws {

@@ -369,9 +369,15 @@ struct MarfaLiveTests {
         do {
             _ = try await store.convertToMarfa(server: url, tier: .library, tags: [tag])
             try await Self.waitUntilSent(store)
+            let marfa = try #require(try await store.marfaStore())
+            await marfa.holdDrains(true)
             let memo = try await store.create(markdown: "# Written just before\n")
+            // The count follows the copy's word that its queue changed.
+            try await waitUntil(timeout: .seconds(10)) { (await store.marfaStatus()?.unsent ?? 0) > 0 }
             let status = try await store.setPlace(.feed)
             #expect(status.marfa?.tier == .feed)
+            #expect(try #require(await store.marfaStatus()).unsent > 0)
+            await marfa.holdDrains(false)
             try await Self.waitUntilSent(store)
             #expect(await store.marfaStatus()?.problem == nil)
             #expect(try await store.get(memo.id) == nil)
