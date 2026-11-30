@@ -479,6 +479,62 @@ final class OutcomeBox: Sendable {
         #expect(try await store.list(matching: nil).map(\.markdown) == [typed])
     }
 
+    /// A library in Marfa over `fake`, with one memo Marfa took, `Seeded`, and an edit to it, `Typed here`, that
+    /// Marfa answered `held`.
+    private func libraryWithAHeldEdit(_ held: Verdict, root: URL) async throws -> (LibraryStore, MarfaMemoStore, FakeCopy, Memo.ID) {
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        fake.verdict = { write in write.kind == .updateItem ? held : .accepted }
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
+            try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
+        })
+        _ = try await store.convertToMarfa(server: Self.server)
+        let marfa = try #require(try await store.marfaStore())
+        let memo = try await store.create(markdown: "Seeded\n")
+        await marfa.drained()
+        _ = try await store.update(memo.id, markdown: "Typed here\n", expecting: "Seeded\n")
+        await marfa.drained()
+        return (store, marfa, fake, memo.id)
+    }
+
+    /// An edit Marfa won't take until it is sent again, to a memo another app then archived, is kept as a memo of its
+    /// own, so the move out goes ahead with the text in it, offline as well as online.
+    @Test(.timeLimit(.minutes(1)), arguments: [Verdict.dead, .blocked(reason: .serverRestored), .blocked(reason: .ancestorUnavailable)])
+    func anEditMarfaHoldsBackForAMemoArchivedElsewhereIsKeptByTheMoveOut(held: Verdict) async throws {
+        for online in [true, false] {
+            let root = FileManager.default.temporaryDirectory.appending(path: "marfa-held-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let (store, marfa, fake, id) = try await libraryWithAHeldEdit(held, root: root)
+            _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
+            await marfa.requestDrain()
+            await marfa.drained()
+            if !online { fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline))) }
+
+            let back = try await store.convert(toMarkdown: false)
+            #expect(back.mode == .inside, "online: \(online)")
+            #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"], "online: \(online)")
+        }
+    }
+
+    /// A text waiting for the person to sign in again still stops the move out, and says so.
+    @Test(.timeLimit(.minutes(1)))
+    func anEditWaitingForSignInForAMemoArchivedElsewhereStopsTheMoveOut() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-signin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .credentialRefused), root: root)
+        _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
+        await marfa.requestDrain()
+        await marfa.drained()
+
+        await #expect {
+            _ = try await store.convert(toMarkdown: false)
+        } throws: { error in
+            error.localizedDescription == "A change to “Typed here” can't be sent until you sign in to Marfa again. Sign in again, then move your memos. Storage has not changed."
+        }
+        #expect(try await store.status().mode == .marfa)
+    }
+
     /// Whether the earlier Marfa library still holds unsent changes can't be told when it can't be read, so the
     /// move in stops rather than give them up unseen.
     @Test func aRetiredLibraryThatCantBeReadStopsTheMoveIn() async throws {

@@ -631,7 +631,7 @@ actor LibraryStore: MemoStore, ImageStore {
                 }
             }
             // Text Marfa answered without keeping since the freeze would be left in the retired copy.
-            guard try await !store.holdsLostText() else { throw StorageError.changedDuringConversion }
+            if let left = try await store.textLeftBehind() { throw left }
             let status = try locked {
                 guard try committed().marfa == place else { throw StorageError.changedDuringConversion }
                 return try writeGeneration(memos, images: Set(images.keys), read: { images[$0]! }, toMarkdown: enabled, parent: parent,

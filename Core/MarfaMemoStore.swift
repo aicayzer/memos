@@ -405,7 +405,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private func remove(_ id: Memo.ID) async throws {
         guard try await held(id) != nil else {
             guard let refused = try await refusedMemos()[id] else { return }
-            await discard(refused.writes)
+            await letGo(refused.writes)
             observed[id] = nil
             await refreshUnsent()
             notify()
@@ -438,19 +438,25 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         requestDrain()
     }
 
-    /// Whether the queue holds text a conversion would leave behind: an edit Marfa refused, or a text on its way for a
-    /// memo the copy no longer shows and the person didn't delete. A memo Marfa refused to create isn't: it is among
-    /// the memos, with the newest text queued for it, as long as the queue keeps it.
-    func holdsLostText() async throws -> Bool {
+    /// Why a conversion would leave text behind in the queue, or nil when it wouldn't: an edit Marfa won't hold that
+    /// couldn't be kept as a memo, or a text on its way for a memo the copy no longer shows and the person didn't
+    /// delete. A memo Marfa refused to create isn't: it is among the memos, with the newest text queued for it, as
+    /// long as the queue keeps it.
+    func textLeftBehind() async throws -> StorageError? {
         let writes = try await queued()
         let refused = await refusedCreates(in: writes)
         let deleted = Set(writes.filter { $0.kind == .deleteItem }.compactMap(\.itemId))
         for (item, texts) in Self.texts(in: writes) where !refused.contains(item) {
             let unsent = TextRule.unsent(texts)
-            if unsent.refused != nil { return true }
-            if unsent.newest?.answer == .unanswered, !deleted.contains(item), try await !shows(item) { return true }
+            if unsent.lost != nil { return .changedDuringConversion }
+            guard let newest = unsent.newest, !deleted.contains(item), try await !shows(item) else { continue }
+            let last = writes.last { $0.itemId == item && ($0.kind == .createItem || $0.kind == .updateItem) && Self.body(of: $0) != nil }
+            if case .blocked(.credentialRefused, _)? = last?.verdict {
+                return .invalid("A change to “\(Memo.title(for: newest.text))” can't be sent until you sign in to Marfa again. Sign in again, then move your memos. Storage has not changed.")
+            }
+            return .changedDuringConversion
         }
-        return false
+        return nil
     }
 
     private func shows(_ item: String) async throws -> Bool {
@@ -480,11 +486,15 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         try await copy.queue.all().filter { !lettingGo.contains($0.id) }
     }
 
-    private static func answer(_ write: QueuedWrite) -> TextRule.Answer {
-        switch write.verdict {
+    /// A write blocked on the credential goes at the next drain after the person signs in again, and one blocked on
+    /// a spent key stays on its way too. Every other blocked write, and a dead one, goes only when released, which
+    /// Memos never asks for, so Marfa won't hold it.
+    private static func answer(_ verdict: Verdict?) -> TextRule.Answer {
+        switch verdict {
         case .accepted?, .merged?, .conflicted?: .taken
         case .refused?: .refused
-        case nil, .blocked?, .dead?: .unanswered
+        case nil, .blocked(.credentialRefused, _)?, .blocked(.keySpent, _)?: .unanswered
+        case .blocked?, .dead?: .held
         }
     }
 
@@ -493,7 +503,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         var texts: [(item: String, texts: [TextRule.Queued])] = []
         for write in writes where write.kind == .createItem || write.kind == .updateItem {
             guard let item = write.itemId, let body = body(of: write) else { continue }
-            let text = TextRule.Queued(text: body, answer: answer(write), creates: write.kind == .createItem)
+            let text = TextRule.Queued(text: body, answer: answer(write.verdict), creates: write.kind == .createItem)
             if let index = texts.firstIndex(where: { $0.item == item }) { texts[index].texts.append(text) }
             else { texts.append((item, [text])) }
         }
@@ -565,16 +575,26 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             id = try await queueCreate(markdown, favorite: favorite, createdAt: refused.memo.createdAt)
             recreated[refused.memo.id] = id
         }
-        await discard(refused.writes)
+        await letGo(refused.writes)
         observed[refused.memo.id] = nil
         observed[id] = markdown
         requestDrain()
         return try await queuedMemo(id, markdown: markdown, favorite: favorite)
     }
 
-    /// Lets go of refused writes, each before any it depends on.
-    private func discard(_ writes: [QueuedWrite]) async {
-        for write in writes.reversed() where (try? await copy.queue.discard(write.id)) != true { lettingGo.insert(write.id) }
+    /// Lets go of writes, each before any it depends on: a refused write is discarded, and a held one withdrawn,
+    /// which puts its row back to what Marfa holds. A write the queue doesn't let go of yet, because it is unanswered,
+    /// a write waits on it, or withdrawing it needs the server, counts for nothing until it does.
+    private func letGo(_ writes: [QueuedWrite]) async {
+        for write in writes.reversed() {
+            let gone: Bool
+            switch Self.answer(write.verdict) {
+            case .refused: gone = (try? await copy.queue.discard(write.id)) == true
+            case .held: gone = (try? await copy.queue.withdraw(write.id))?.contains(write.id) == true
+            case .unanswered, .taken: gone = false
+            }
+            if !gone { lettingGo.insert(write.id) }
+        }
     }
 
     /// Takes the memos whose lost text became a new memo, old ID to new.
@@ -624,7 +644,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             return true
         }
         let refused = refusedCreate ? (try? await refusedMemos()) ?? [:] : [:]
-        for verdict in report.verdicts {
+        // A held edit is told once, when its text is kept.
+        for verdict in report.verdicts where verdict.kind != .updateItem || Self.answer(verdict.verdict) != .held {
             switch verdict.verdict {
             case .conflicted?:
                 problems.append("This memo changed in Marfa while you were editing it. Marfa kept both versions, and your edit is in a separate memo.")
@@ -657,46 +678,68 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         refusal.trashed || refusal.code == "not_found" || refusal.reason == "not_found"
     }
 
-    /// Keeps the edit Marfa refused for each memo as one new memo, the newest only, and lets go of the memo's refused
-    /// texts. A memo Marfa refused to create keeps its texts where they are. Returns a problem for each memo kept.
+    /// Keeps the edit Marfa won't hold for each memo as one new memo, the newest only, and lets go of the memo's
+    /// texts Marfa refused or held back. A memo Marfa refused to create keeps its texts where they are. Returns a
+    /// problem for each memo kept.
     private func keepLostEdits() async -> [String] {
-        guard !closed, var writes = try? await copy.queue.all() else { return [] }
-        lettingGo.formIntersection(writes.map(\.id))
-        for id in lettingGo where (try? await copy.queue.discard(id)) == true {
-            lettingGo.remove(id)
-            writes.removeAll { $0.id == id }
-        }
-        writes.removeAll { lettingGo.contains($0.id) }
+        guard !closed, let all = try? await copy.queue.all() else { return [] }
+        lettingGo.formIntersection(all.map(\.id))
+        let retried = all.filter { lettingGo.contains($0.id) }
+        lettingGo.subtract(retried.map(\.id))
+        await letGo(retried)
+        let writes = all.filter { !retried.contains($0) }
         let refusedCreates = await refusedCreates(in: writes)
         var problems: [String] = []
         for (item, texts) in Self.texts(in: writes) where !refusedCreates.contains(item) {
-            let refused = writes.filter { write in
-                guard write.itemId == item, write.kind == .createItem || write.kind == .updateItem, case .refused? = write.verdict else { return false }
-                return true
+            let lostWrites = writes.filter { write in
+                guard write.itemId == item, Self.body(of: write) != nil else { return false }
+                switch Self.answer(write.verdict) {
+                case .refused: return write.kind == .createItem || write.kind == .updateItem
+                case .held: return write.kind == .updateItem
+                case .unanswered, .taken: return false
+                }
             }
-            guard !refused.isEmpty else { continue }
-            // Marfa doesn't hold a refused edit, so under the rule it becomes a memo of its own.
-            guard let lost = TextRule.unsent(texts).refused, TextRule.decide(here: lost, there: nil, base: nil) == .keepApart else {
-                await discard(refused)
+            guard !lostWrites.isEmpty else { continue }
+            let unsent = TextRule.unsent(texts)
+            // Marfa won't hold the lost edit, so under the rule it becomes a memo of its own.
+            guard let lost = unsent.lost, TextRule.decide(here: lost, there: nil, base: nil) == .keepApart else {
+                // Withdrawing puts back the row Marfa holds, so a held edit goes only once Marfa took a later text.
+                await letGo(lostWrites.filter { Self.answer($0.verdict) == .refused || unsent.newest == nil })
                 continue
             }
-            let refusal = refused.last { $0.kind == .updateItem }.flatMap { write -> Refusal? in
-                guard case .refused(let refusal)? = write.verdict else { return nil }
-                return refusal
-            }
+            guard let carrier = lostWrites.last(where: { Self.body(of: $0) == lost }) else { continue }
+            let title = Memo.title(for: lost)
+            var cause = "A change to “\(title)” couldn't be sent to Marfa"
+            if case .refused(let refusal)? = carrier.verdict { cause = Self.cause(refusal, title: title) }
+            // The kept memo's ID comes from the write, so a write the queue let go of only after a relaunch is
+            // never kept twice.
+            let kept = UUID.v7(at: Self.date(carrier.queuedAt) ?? .distantPast, naming: carrier.id)
             do {
-                let memo = try await insert(lost)
-                await discard(refused)
-                if let old = UUID(uuidString: item) { recreated[old] = memo.id }
+                guard try await !holds(kept, queue: all) else {
+                    await letGo(lostWrites)
+                    continue
+                }
+                _ = try await queueCreate(lost, favorite: false, createdAt: .now, id: kept)
+                observed[kept] = lost
+                requestDrain()
+                await letGo(lostWrites)
+                if let old = UUID(uuidString: item) { recreated[old] = kept }
                 // The new memo may be refused in turn, so this says only where the text is.
-                problems.append("\(Self.cause(refusal, title: memo.title)), so your changes are in a new memo.")
+                problems.append("\(cause), so your changes are in a new memo.")
             } catch {
-                problems.append("\(Self.cause(refusal, title: Memo.title(for: lost))), and your changes couldn't be saved: \(error.localizedDescription)")
+                problems.append("\(cause), and your changes couldn't be saved: \(error.localizedDescription)")
             }
         }
         // A drain since the read, such as the follow's own, leaves its answers for the next read.
         _ = try? await copy.queue.forgetAnswered(ids: writes.map(\.id))
         return problems
+    }
+
+    /// Whether the copy or the queue holds the item, in any state, the bin included.
+    private func holds(_ id: UUID, queue: [QueuedWrite]) async throws -> Bool {
+        if queue.contains(where: { $0.itemId == id.marfaID }) { return true }
+        if try await copy.items.get(id.marfaID) != nil { return true }
+        return try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], states: [.trashed])).rows.contains { $0.id == id.marfaID }
     }
 
     private static func cause(_ refusal: Refusal?, title: String) -> String {
@@ -717,7 +760,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     private func refreshUnsent() async {
         guard let writes = try? await copy.queue.all() else { return }
-        unsent = writes.filter {
+        unsent = writes.filter { !lettingGo.contains($0.id) }.filter {
             switch $0.verdict {
             case nil, .blocked?: true
             default: false

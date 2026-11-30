@@ -6,8 +6,8 @@ import Foundation
 ///
 /// - The texts match, or only there changed: there stays and nothing is written.
 /// - Only here changed: here replaces there.
-/// - Both changed, or there no longer holds the memo or refused the text: there stays, and here becomes a separate
-///   memo.
+/// - Both changed, or there no longer holds the memo, refused the text or won't take it: there stays, and here
+///   becomes a separate memo.
 ///
 /// A side changed when its text differs from `base`, the text both last held. When that text is unknown, a text
 /// that differs counts as changed on both sides, so neither is written over: a file's time or a server's clock
@@ -32,12 +32,15 @@ enum TextRule {
 
     /// What there answered to a text queued for it.
     enum Answer: Equatable, Sendable {
-        /// Not answered yet, or held back: the text is still on its way.
+        /// Not answered yet, or waiting on something that clears by itself: the text is still on its way.
         case unanswered
         /// There holds the text: as the memo's, merged into it, or as a conflicted copy beside it.
         case taken
-        /// There refused the text, so it doesn't hold it.
+        /// There refused the text, so it doesn't hold it, and here goes back to the text there kept.
         case refused
+        /// There won't take the text unless it is sent again, which nothing here asks for, so there doesn't hold
+        /// it. Here still shows it, so a text typed after it was typed over it.
+        case held
     }
 
     /// A text queued for one memo, with there's answer. A create sends the memo's newest text.
@@ -52,17 +55,19 @@ enum TextRule {
         /// The newest text queued, answered or not, unless there took it. While there holds none of the memo, such
         /// as when it refused the memo's create, this is the memo's text.
         var newest: Queued?
-        /// The newest edit there refused. There doesn't hold it, so under the rule it becomes a memo of its own. No
-        /// edit queued after it replaces it, even one there took: that edit may have been typed over the text there
-        /// kept, which is not this one.
-        var refused: String?
+        /// The edit there doesn't hold and won't: the newest edit, when there holds it back, or else the newest edit
+        /// there refused. Under the rule it becomes a memo of its own. An edit queued after a refused one doesn't
+        /// replace it, even one there took: that edit may have been typed over the text there kept, which is not this
+        /// one. One queued after a held edit does, since here still showed the held text when it was typed.
+        var lost: String?
     }
 
     /// Reads one memo's queued texts, in queue order. A create sends the memo's newest text, so what was queued
     /// before it is in it.
     static func unsent(_ queued: [Queued]) -> Unsent {
         let open = queued[(queued.lastIndex(where: \.creates) ?? queued.startIndex)...]
-        return Unsent(newest: open.last.flatMap { $0.answer == .taken ? nil : $0 },
-                      refused: open.last { $0.answer == .refused && !$0.creates }?.text)
+        let lost = open.last.flatMap { $0.answer == .held && !$0.creates ? $0.text : nil }
+            ?? open.last { $0.answer == .refused && !$0.creates }?.text
+        return Unsent(newest: open.last.flatMap { $0.answer == .taken ? nil : $0 }, lost: lost)
     }
 }

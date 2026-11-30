@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 extension UUID {
@@ -5,7 +6,16 @@ extension UUID {
     /// only in this form, so a memo keeps its ID when its library moves into Marfa.
     static func v7(at date: Date = .now) -> UUID {
         var generator = SystemRandomNumberGenerator()
-        var bytes = (0..<16).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        return v7(at: date, bits: (0..<16).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
+    }
+
+    /// A version 7 UUID whose other bits come from `name`, so the same time and name always give the same ID.
+    static func v7(at date: Date, naming name: String) -> UUID {
+        v7(at: date, bits: Array(SHA256.hash(data: Data(name.utf8)).prefix(16)))
+    }
+
+    private static func v7(at date: Date, bits: [UInt8]) -> UUID {
+        var bytes = bits
         let milliseconds = UInt64(max(0, (date.timeIntervalSince1970 * 1000).rounded(.down)))
         for index in 0..<6 { bytes[index] = UInt8(truncatingIfNeeded: milliseconds >> (8 * (5 - index))) }
         bytes[6] = bytes[6] & 0x0F | 0x70

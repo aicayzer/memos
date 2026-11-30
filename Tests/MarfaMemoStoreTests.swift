@@ -412,13 +412,81 @@ final class Flag: Sendable {
             await store.drained()
         }
         #expect(try await store.list(matching: nil).filter { $0.markdown == "Typed here\n" }.count == 1)
-        #expect(try await !store.holdsLostText())
+        #expect(try await store.textLeftBehind() == nil)
 
         fake.verdict = { _ in .accepted }
         await store.requestDrain()
         await store.drained()
         #expect(try await store.list(matching: nil).filter { $0.markdown == "Typed here\n" }.count == 1)
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// An edit Marfa gave up on, to a memo another app archived, is kept as one memo, and stays one when Memos opens
+    /// the copy again, whether or not the queue could let go of the edit.
+    @Test(.timeLimit(.minutes(1)), arguments: [Verdict.dead, .blocked(reason: .failingAlone)])
+    func aHeldEditIsKeptOnceAcrossARelaunch(held: Verdict) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in write.kind == .updateItem ? held : .accepted }
+        _ = try await store.update(id, markdown: "Typed here\n")
+        await store.drained()
+        _ = try await fake.copy.items.transition(seeded.id, to: .archived)
+        for _ in 0..<3 {
+            await store.requestDrain()
+            await store.drained()
+        }
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
+        #expect(await store.status().problem == "A change to “Typed here” couldn't be sent to Marfa, so your changes are in a new memo.")
+        // Closing the store would close the fake copy, so freezing stands for quitting.
+        await store.freeze()
+
+        let again = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true)
+        await again.start()
+        for _ in 0..<3 {
+            await again.requestDrain()
+            await again.drained()
+        }
+        #expect(try await again.list(matching: nil).map(\.markdown) == ["Typed here\n"])
+        await again.freeze()
+        #expect(try await again.textLeftBehind() == nil)
+    }
+
+    /// An edit Marfa holds back until it is sent again, to a memo the copy still shows, is kept as a memo of its own,
+    /// and the memo goes back to the text Marfa holds once the queue lets go of the edit.
+    @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.ancestorUnavailable, .conflictUnresolved, .failingAlone])
+    func aHeldEditToAShownMemoBecomesItsOwnMemo(reason: BlockedReason) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in write.kind == .updateItem ? .blocked(reason: reason) : .accepted }
+        _ = try await store.update(id, markdown: "Typed here\n")
+        await store.drained()
+        await store.requestDrain()
+        await store.drained()
+        #expect(Set(try await store.list(matching: nil).map(\.markdown)) == ["Seeded\n", "Typed here\n"])
+        #expect(try await store.get(id)?.markdown == "Seeded\n")
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// A text waiting for the person to sign in again, or under a spent key, stays on its way: it is not kept apart.
+    @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.credentialRefused, .keySpent])
+    func anEditWaitingOnTheKeyStaysTheMemosText(reason: BlockedReason) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in write.kind == .updateItem ? .blocked(reason: reason) : .accepted }
+        _ = try await store.update(id, markdown: "Typed here\n")
+        await store.drained()
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
     }
 
     /// An update returns the memo with the text it queued, so the app moves its baseline and the editor keeps what
@@ -489,15 +557,15 @@ final class Flag: Sendable {
         _ = try await store.update(id, markdown: "Edited, then frozen\n")
         await store.drained()
         await store.freeze()
-        #expect(try await store.holdsLostText() == false)
+        #expect(try await store.textLeftBehind() == nil)
 
         // Another drain of the copy, such as one the store didn't start, answers while it is frozen.
         fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
         _ = try await fake.copy.queue.drain()
-        #expect(try await store.holdsLostText())
+        #expect(try await store.textLeftBehind() != nil)
 
         await store.thaw()
-        try await waitUntil { try await !store.holdsLostText() }
+        try await waitUntil { try await store.textLeftBehind() == nil }
         #expect(try await store.list(matching: nil).contains { $0.id != id && $0.markdown == "Edited, then frozen\n" })
     }
 
@@ -601,7 +669,7 @@ final class Flag: Sendable {
         #expect(!problem.contains("saved"))
 
         await store.freeze()
-        #expect(try await !store.holdsLostText())
+        #expect(try await store.textLeftBehind() == nil)
         #expect(try await store.allMemos().map(\.markdown) == ["Refused, edited\n"])
         await store.thaw()
     }
@@ -662,7 +730,7 @@ final class Flag: Sendable {
         #expect(await store.notSent(recovered.id)?.contains("The memo is too long") == true)
         #expect(await store.status().problem?.contains("saved") == false)
         await store.freeze()
-        #expect(try await !store.holdsLostText())
+        #expect(try await store.textLeftBehind() == nil)
         #expect(try await store.allMemos().contains { $0.markdown == "Edited before the delete\n" })
         await store.thaw()
     }
