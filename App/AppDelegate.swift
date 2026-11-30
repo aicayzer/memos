@@ -32,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ? AppModel(store: store, images: store, defaults: UserDefaults(suiteName: "tests-\(UUID().uuidString)")!)
             : AppModel(store: store, images: store)
         super.init()
+        #if DEBUG
+        // Storage previews draw fixed values and must not watch or index a memo library.
+        if StoragePreview.current != nil { return }
+        #endif
         if Self.isTestHost { KeyboardShortcuts.isEnabled = false }
         if !Self.isTestHost {
             spotlight = SpotlightIndexer(store: store, index: SystemMemoSearchIndex()) { [model] in model.spotlightError = $0 }
@@ -57,6 +61,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         log.info("launched")
+        #if DEBUG
+        if StoragePreview.current != nil {
+            NSApp.activate()
+            return
+        }
+        #endif
         let panel = MemoPanel(content: MainView().environment(model), restoresFrame: !Self.isTestHost)
         panel.keys = { [model] in model.shortcuts.windowKeys }
         panel.perform = { [model] in model.perform($0) }

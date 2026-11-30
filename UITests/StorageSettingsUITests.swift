@@ -102,6 +102,15 @@ final class StorageSettingsUITests: XCTestCase {
         return NSImage(cgImage: cropped, size: NSSize(width: region.width, height: region.height))
     }
 
+    private func assertNoStore(at folder: URL, file: StaticString = #filePath, line: UInt = #line) {
+        var info = stat()
+        let result = lstat(folder.path, &info)
+        let code = errno
+        XCTAssertTrue(result < 0 && code == ENOENT,
+                      result == 0 ? "A Storage preview must not create its store folder." : String(cString: strerror(code)),
+                      file: file, line: line)
+    }
+
     private func capture(_ scene: Scene, _ appearance: Appearance) throws {
         continueAfterFailure = false
         try IsolatedSession.require()
@@ -112,7 +121,7 @@ final class StorageSettingsUITests: XCTestCase {
         let home = URL(fileURLWithPath: String(cString: account.pointee.pw_dir), isDirectory: true)
         let folder = home.appending(path: "Library/Containers/\(IsolatedSession.developmentIdentifier)/Data/tmp/memos-ui-\(UUID().uuidString)",
                                     directoryHint: .isDirectory)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "The test store must start empty.")
+        assertNoStore(at: folder)
         app.launchEnvironment["MEMOS_STORE"] = folder.appending(path: "store.json").path
         app.launchEnvironment["MEMOS_STORAGE_PREVIEW"] = scene.preview
         app.launchEnvironment["MEMOS_STORAGE_PREVIEW_APPEARANCE"] = appearance.rawValue
@@ -120,9 +129,7 @@ final class StorageSettingsUITests: XCTestCase {
                                "-shortcuts", "invalid"]
         addTeardownBlock { @MainActor in
             app.terminate()
-            if FileManager.default.fileExists(atPath: folder.path) {
-                try FileManager.default.removeItem(at: folder)
-            }
+            self.assertNoStore(at: folder)
         }
         app.launch()
         app.typeKey(",", modifierFlags: .command)
