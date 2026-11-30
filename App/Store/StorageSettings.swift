@@ -265,6 +265,13 @@ struct StorageSettingsView: View {
             recoverySection(content)
         }
         .tint(.primary)
+        // AppKit gives the tab's only text field focus when it opens, which would select the tags and let a key
+        // press replace them.
+        .background(WindowReader { window in
+            DispatchQueue.main.async {
+                if window.firstResponder is NSText { window.makeFirstResponder(nil) }
+            }
+        })
         .confirmationDialog("Change memo storage?", isPresented: shown($requested), titleVisibility: .visible,
                             presenting: requested) { (choice: StorageStatus.Mode) in
             conversionButtons(choice)
@@ -383,7 +390,10 @@ struct StorageSettingsView: View {
             Text(place.footer)
         }
         .onChange(of: place.tags, initial: true) { if !tagsFocused { tags = place.tags } }
-        .onChange(of: tagsFocused) { if !tagsFocused { commitTags() } }
+        .onChange(of: tagsFocused) {
+            guard !tagsFocused else { return }
+            if MarfaPlace.tags(from: tags) == MarfaPlace.tags(from: place.tags) { tags = place.tags } else { commitTags() }
+        }
     }
 
     /// Keeps the tags typed, then shows them as stored.
