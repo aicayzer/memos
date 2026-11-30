@@ -504,10 +504,11 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
-    /// A held edit goes from the queue as soon as a later edit follows it, since that edit was typed over it. The memo
-    /// shows the later edit until Marfa answers it, and nothing is told, since nothing was lost.
+    /// A held edit stays in the queue, counted and told, while the later edit typed over it hasn't reached Marfa, so
+    /// withdrawing it can't put Marfa's older text back over that edit. Once Marfa takes the later edit, the held one
+    /// is withdrawn without a new memo, since nothing was lost.
     @Test(.timeLimit(.minutes(1)))
-    func aHeldEditGoesOnceALaterEditFollowsIt() async throws {
+    func aHeldEditIsWithdrawnOnceMarfaTakesTheEditAfterIt() async throws {
         let seeded = MarfaFixture.item("Seeded\n")
         let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
         defer { try? FileManager.default.removeItem(at: cache) }
@@ -518,23 +519,50 @@ final class Flag: Sendable {
         _ = try await store.update(id, markdown: "Typed after\n")
         await store.drained()
 
-        // The core holds the later edit for the pass its ahead write was held in; the fake leaves it unanswered.
+        // The core sends the later edit in the pass that holds the first back; here it doesn't arrive.
         fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .blocked(reason: .failingAlone) : nil }
         await store.requestDrain()
         await store.drained()
-        #expect(try await !fake.copy.queue.all().contains { Self.body(of: $0) == "Held here\n" })
+        #expect(try await fake.copy.queue.all().contains { Self.body(of: $0) == "Held here\n" })
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
-        #expect(await store.status().problem == nil)
-        #expect(await store.status().stuck.isEmpty)
+        let held = await store.status()
+        #expect(held.problem == "Marfa is holding back a change until it can take it.")
+        #expect(held.stuck == [.heldBack: 1])
 
         fake.verdict = { _ in .accepted }
         await store.requestDrain()
         await store.drained()
+        await store.drained()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+        #expect(await store.status().stuck.isEmpty)
     }
 
-    /// A held edit the queue can't withdraw yet is told, even with a later edit typed over it. The fake copy can't
+    /// Behind a held edit the core sends the later edit in the same pass, and Marfa takes it; nothing is kept apart
+    /// and nothing is told.
+    @Test(.timeLimit(.minutes(1)))
+    func anEditTakenBehindAHeldOneLeavesNothingBehind() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { _ in nil }
+        _ = try await store.update(id, markdown: "Held here\n")
+        _ = try await store.update(id, markdown: "Typed after\n")
+        await store.drained()
+
+        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .blocked(reason: .failingAlone) : .accepted }
+        await store.requestDrain()
+        await store.drained()
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+        let status = await store.status()
+        #expect(status.problem == nil)
+        #expect(status.stuck.isEmpty)
+    }
+
+    /// A held edit the queue can't withdraw is told, even when Marfa took the edit typed over it. The fake copy can't
     /// withdraw a dead write, which stands for a withdraw the core can't make offline or once Marfa's row moved.
     @Test(.timeLimit(.minutes(1)))
     func aHeldEditThatCantBeWithdrawnIsTold() async throws {
@@ -548,10 +576,11 @@ final class Flag: Sendable {
         _ = try await store.update(id, markdown: "Typed after\n")
         await store.drained()
 
-        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .dead : nil }
+        fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .dead : .accepted }
         await store.requestDrain()
         await store.drained()
-        #expect(await store.status().problem == "A change couldn't be sent to Marfa and was given up.")
+        let problem = await store.status().problem
+        #expect(problem == "A change couldn't be sent to Marfa and was given up.")
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
     }
 
