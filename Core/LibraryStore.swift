@@ -284,9 +284,10 @@ actor LibraryStore: MemoStore, ImageStore {
     /// Moves every memo into a new working copy of a person's Marfa, filled from the server first, then reads
     /// them back and compares them, images included, before switching. A memo Marfa holds is reconciled by
     /// `TextRule`; every other memo gets a new ID; items already there stay and show as memos. The current files
-    /// stay as the recovery copy.
+    /// stay as the recovery copy. `progress` is told how many memos are in so far, out of how many.
     func convertToMarfa(server: String, tier: MarfaPlace.Tier = MarfaPlace.defaultTier,
-                        tags: [String] = MarfaPlace.defaultTags) async throws -> MarfaMove {
+                        tags: [String] = MarfaPlace.defaultTags,
+                        progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) async throws -> MarfaMove {
         try MarfaPlace.check(tags: tags)
         let (source, sourceEntries, fingerprint, images) = try locked {
             guard try committed().marfa == nil else { throw StorageError.invalid("Your memos are already in Marfa.") }
@@ -328,8 +329,10 @@ actor LibraryStore: MemoStore, ImageStore {
             // Oldest first, so the order by last change survives every memo being written now.
             let ordered = sourceEntries.map(\.memo).sorted { ($0.updatedAt, $0.createdAt, $0.id.uuidString) < ($1.updatedAt, $1.createdAt, $1.id.uuidString) }
             var brought: [(memo: Memo, as: MarfaMemoStore.Brought)] = []
+            progress?(0, ordered.count)
             for memo in ordered {
                 brought.append((memo, try await store.bring(memo, base: bases[memo.id])))
+                progress?(brought.count, ordered.count)
             }
             // Memos only in Marfa stay and show alongside, so only this Mac's memos are compared.
             for (memo, outcome) in brought {
