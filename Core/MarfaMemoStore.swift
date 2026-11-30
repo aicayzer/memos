@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Marfa
 import OSLog
+import Synchronization
 
 private let marfaLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Memos", category: "marfa")
 
@@ -10,6 +11,8 @@ private let marfaLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Memos"
 struct MarfaPlace: Codable, Equatable, Sendable {
     enum Tier: String, Codable, CaseIterable, Sendable {
         case library, feed
+
+        var marfa: Marfa.Tier { self == .library ? .library : .feed }
     }
 
     var server: String
@@ -26,7 +29,7 @@ struct MarfaPlace: Codable, Equatable, Sendable {
     static let imageType = "core.file.image"
     static let attachedTo = "attached-to"
 
-    var marfaTier: Marfa.Tier { tier == .library ? .library : .feed }
+    var marfaTier: Marfa.Tier { tier.marfa }
 
     /// Tags as a person types them in Settings, separated by commas. Favorite is the app's own tag, so a new
     /// memo never starts with it.
@@ -94,7 +97,10 @@ struct MarfaStatus: Equatable, Sendable {
 /// Memos kept as items in a working copy of a person's Marfa. Reads come only from the copy; writes are
 /// queued there and sent by a drain, so everything works offline and nothing waits on the server.
 actor MarfaMemoStore: MemoStore, ImageStore {
-    let place: MarfaPlace
+    /// Where the memos are, which Settings can change while the store is open. Read from any context, so the
+    /// library can swap it in the same step as the manifest, with nothing between them.
+    nonisolated var place: MarfaPlace { current.withLock { $0 } }
+    private nonisolated let current: Mutex<MarfaPlace>
     nonisolated let copy: WorkingCopy
     private let cache: URL
     private let hasServer: Bool
@@ -122,7 +128,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     init(copy: WorkingCopy, place: MarfaPlace, cache: URL, hasServer: Bool) throws {
         try MarfaPlace.check(tags: place.tags)
         self.copy = copy
-        self.place = place
+        current = Mutex(place)
         self.cache = cache
         self.hasServer = hasServer
     }
@@ -244,6 +250,35 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             throw StorageError.invalid("Marfa didn't accept the sign-in. Sign in again, then move your memos. Storage has not changed.")
         } catch {
             throw StorageError.invalid("Memos needs to reach Marfa once to move your memos there, and couldn't: \(error.localizedDescription) Storage has not changed.")
+        }
+    }
+
+    /// Takes a new place for the memos, once the copy holds what it needs. The library calls this in the same step
+    /// as the manifest write, so the two never differ.
+    nonisolated func adopt(_ place: MarfaPlace) { current.withLock { $0 = place } }
+
+    /// Tells everything showing the memos that the place changed.
+    func placeChanged() { notify() }
+
+    /// Fills the copy for another tier with the same hydration the copy was made with, which keeps every queued
+    /// write, so a memo with text still on its way reaches Marfa. Changes nothing when the copy can't be filled now:
+    /// offline, signed out, busy or refused all leave the copy, and the place, as they were.
+    func refill(tier: MarfaPlace.Tier) async throws {
+        try writable()
+        let words: String? = switch connectionStatus {
+        case .following: nil
+        case .offline: "Memos can't reach Marfa right now, and needs it to change where memos are kept."
+        case .needsSignIn: "Sign in to Marfa again to change where memos are kept."
+        case .connecting: "Memos is still getting your memos from Marfa. Try again in a moment."
+        case .stopped: "Marfa has stopped sending to this Mac, so where memos are kept can't change now."
+        }
+        if let words { throw StorageError.invalid("\(words) Nothing has changed.") }
+        do {
+            _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(tier.marfa), edgeTypes: place.sliceEdgeTypes)
+        } catch let error as MarfaError where error.isKeyRefusal {
+            throw StorageError.invalid("Marfa didn't accept the sign-in. Sign in again to change where memos are kept. Nothing has changed.")
+        } catch {
+            throw StorageError.invalid("Memos couldn't get the \(tier.rawValue) from Marfa: \(error.localizedDescription) Nothing has changed.")
         }
     }
 
@@ -551,14 +586,14 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     private static func body(of write: QueuedWrite) -> String? { write.body["properties"]?.object?["body"]?.string }
 
-    /// Every memo of this place Marfa refused to create and the copy doesn't hold, read from every write the queue
+    /// Every memo Marfa refused to create and the copy doesn't hold, read from every write the queue
     /// keeps for it, answered or not: its newest text, its favorite, and whether the person deleted it.
     private func refusedMemos() async throws -> [Memo.ID: Refused] {
         let writes = try await queued()
         var found: [Memo.ID: Refused] = [:]
         for write in writes where write.kind == .createItem {
             guard case .refused(let refusal)? = write.verdict, let item = write.itemId, let id = UUID(uuidString: item),
-                  write.body["type"]?.string == MarfaPlace.noteType, write.body["tier"]?.string == place.tier.rawValue,
+                  write.body["type"]?.string == MarfaPlace.noteType,
                   let body = Self.body(of: write), (try? await copy.items.get(item)) ?? nil == nil else { continue }
             let created = Self.date(write.body["occurred_at"]?.string) ?? Self.date(write.queuedAt) ?? .now
             found[id] = Refused(memo: Memo(id: id, markdown: body, favorite: false, createdAt: MemoFile.canonicalDate(created),

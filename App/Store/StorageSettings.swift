@@ -130,6 +130,35 @@ extension AppModel {
         await refreshStorage()
     }
 
+    /// Chooses whether Memos shows the notes in the Library or the Feed, and where new memos go. Nothing moves in
+    /// Marfa. Memos that leave the view stay in Marfa, and any text still on its way to them is sent.
+    func setMarfaPlace(_ tier: MarfaPlace.Tier) async {
+        guard !convertingStorage, let library = store as? LibraryStore, storageStatus?.marfa?.tier != tier else { return }
+        convertingStorage = true
+        defer { convertingStorage = false }
+        guard await flush() else { return }
+        storageError = nil
+        storageNotice = nil
+        do {
+            storageStatus = try await library.setPlace(tier)
+            didConvertStorage()
+        } catch { storageError = error.localizedDescription }
+        marfaStatus = await library.marfaStatus()
+        await refreshStorage()
+    }
+
+    /// Sets the tags new memos get, typed separated by commas. Memos already there keep theirs.
+    func setNewMemoTags(_ text: String) async {
+        guard !convertingStorage, let library = store as? LibraryStore else { return }
+        let tags = MarfaPlace.tags(from: text)
+        guard tags != storageStatus?.marfa?.tags else { return }
+        storageError = nil
+        storageNotice = nil
+        do { storageStatus = try await library.setNewMemoTags(tags) }
+        catch { storageError = error.localizedDescription }
+        await refreshStorage()
+    }
+
     /// After a new sign-in, the copy is opened again with it; queued changes are kept and sent.
     func marfaSignedIn() async {
         guard let library = store as? LibraryStore else { return }
@@ -206,6 +235,8 @@ struct StorageSettingsView: View {
     @State private var move: PendingMove?
     @State private var signOut: PendingSignOut?
     @State private var chosenFolder: ChosenFolder?
+    @State private var tags = ""
+    @FocusState private var tagsFocused: Bool
 
     private var content: StorageContent {
         #if DEBUG
@@ -332,13 +363,35 @@ struct StorageSettingsView: View {
 
     private func placeSection(_ place: StorageContent.Place) -> some View {
         Section {
-            LabeledContent("Place") { Text(place.place) }
+            Picker("Place", selection: Binding(get: { place.tier }, set: { tier in Task { await model.setMarfaPlace(tier) } })) {
+                Text("Library").tag(MarfaPlace.Tier.library)
+                Text("Feed").tag(MarfaPlace.Tier.feed)
+            }
+            .disabled(model.convertingStorage)
             LabeledContent("Save as") { Text(place.saveAs) }
-            LabeledContent("Tags for new memos") { Text(place.tags) }
+            LabeledContent("Tags for new memos") {
+                TextField("Tags for new memos", text: $tags, prompt: Text("None"))
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .focused($tagsFocused)
+                    .onSubmit { commitTags() }
+                    .disabled(model.convertingStorage)
+            }
         } header: {
             Text("Memos in Marfa")
         } footer: {
             Text(place.footer)
+        }
+        .onChange(of: place.tags, initial: true) { if !tagsFocused { tags = place.tags } }
+        .onChange(of: tagsFocused) { if !tagsFocused { commitTags() } }
+    }
+
+    /// Keeps the tags typed, then shows them as stored.
+    private func commitTags() {
+        let typed = tags
+        Task {
+            await model.setNewMemoTags(typed)
+            tags = model.storageStatus?.marfa?.tags.joined(separator: ", ") ?? typed
         }
     }
 

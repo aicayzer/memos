@@ -26,16 +26,18 @@ struct StoragePreview {
 
     static let current: StoragePreview? = ProcessInfo.processInfo.environment[variable].flatMap(named)
 
-    private static let place = MarfaPlace(server: "https://marfa.castell.example", tier: .library, tags: [], store: "")
+    private static func place(tags: [String] = []) -> MarfaPlace {
+        MarfaPlace(server: "https://marfa.castell.example", tier: .library, tags: tags, store: "")
+    }
     private static let recovery = URL(fileURLWithPath: "/Previous Storage")
 
-    private static func status(_ mode: StorageStatus.Mode, recovery: Bool = true) -> StorageStatus {
+    private static func status(_ mode: StorageStatus.Mode, recovery: Bool = true, tags: [String] = []) -> StorageStatus {
         StorageStatus(mode: mode, location: URL(fileURLWithPath: mode == .markdown ? "/Memos" : "/Library"),
-                      recovery: recovery ? Self.recovery : nil, marfa: mode == .marfa ? place : nil)
+                      recovery: recovery ? Self.recovery : nil, marfa: mode == .marfa ? place(tags: tags) : nil)
     }
 
-    private static func content(_ marfa: MarfaStatus?, move: MarfaMoveProgress? = nil) -> StorageContent {
-        StorageContent(status: status(.marfa), marfa: marfa, ownerName: "Mira Castell", move: move, converting: move != nil)
+    private static func content(_ marfa: MarfaStatus?, move: MarfaMoveProgress? = nil, tags: [String] = []) -> StorageContent {
+        StorageContent(status: status(.marfa, tags: tags), marfa: marfa, ownerName: "Mira Castell", move: move, converting: move != nil)
     }
 
     static func named(_ name: String) -> StoragePreview? {
@@ -47,6 +49,8 @@ struct StoragePreview {
             return StoragePreview(content: StorageContent(status: status(.markdown), marfa: nil, ownerName: nil, move: nil, converting: false), dialog: .none)
         case "marfa":
             return StoragePreview(content: content(upToDate), dialog: .none)
+        case "tags":
+            return StoragePreview(content: content(upToDate, tags: ["ideas", "from memos"]), dialog: .none)
         case "offline":
             return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3)), dialog: .none)
         case "held":

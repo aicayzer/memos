@@ -28,8 +28,9 @@ struct StorageContent: Equatable {
     }
 
     struct Place: Equatable {
-        var place: String
+        var tier: MarfaPlace.Tier
         var saveAs = "Note"
+        /// The tags new memos get, as typed in Settings: separated by commas, empty for none.
         var tags: String
         var footer: String
     }
@@ -75,9 +76,8 @@ struct StorageContent: Equatable {
             storageFooter = "Applies to the whole library."
         }
         if mode == .marfa, move == nil, let marfaPlace = storage?.marfa {
-            let name = marfaPlace.tier == .library ? "library" : "feed"
-            self.place = Place(place: name.capitalized, tags: marfaPlace.tags.isEmpty ? "None" : marfaPlace.tags.joined(separator: ", "),
-                               footer: "Memos shows every note in your \(name), from any app.")
+            self.place = Place(tier: marfaPlace.tier, tags: marfaPlace.tags.joined(separator: ", "),
+                               footer: "Memos shows every note in your \(marfaPlace.tier.rawValue), from any app.")
         }
     }
 
@@ -92,9 +92,11 @@ struct StorageContent: Equatable {
     private static func status(of marfa: MarfaStatus?) -> Status {
         guard let marfa else { return Status(text: "Connecting…") }
         let waiting = pending(marfa)
+        let held = marfa.stuck.values.reduce(0, +)
         let changes = waiting == 1 ? "1 change" : "\(waiting) changes"
         switch marfa.connection {
         case .following:
+            if held > 0 { return Status(text: "\(held == 1 ? "1 change" : "\(held) changes") not sent", light: .orange) }
             return waiting == 0 ? Status(text: "Up to date", light: .green) : Status(text: "Sending \(changes)…")
         case .connecting:
             return Status(text: "Connecting…")
@@ -136,31 +138,21 @@ struct SignOutPrompt: Equatable {
 
     var title: String { "Sign out of Marfa?" }
     var copyTitle: String? { copies ? "Copy and Sign Out" : nil }
-    var leaveTitle: String {
-        if unsent > 0 { return "Sign Out and Delete Changes" }
-        return copies ? "Sign Out Without Copying" : "Sign Out"
-    }
+    var leaveTitle: String { copies ? "Sign Out Without Copying" : "Sign Out" }
     /// Deleting the changes can't be undone.
     var leaveIsDestructive: Bool { unsent > 0 }
 
     var message: String {
         var lines: [String] = []
-        let they = unsent == 1 ? "it" : "them"
-        if unsent > 0 {
-            let changes = unsent == 1 ? "1 change hasn't" : "\(unsent) changes haven't"
-            lines.append("\(changes) reached Marfa, and Marfa won't get \(they) once you sign out.")
-        }
         if copies {
             let count = memos == 1 ? "your memo" : "your \(memos) memos"
-            let text = unsent > 0 ? "with the newest text of every memo in it, " : ""
-            lines.append("Memos can copy \(count) into Memos first, \(text)so you can keep writing here.")
-            if unsent > 0 {
-                lines.append("Signing out without copying deletes the \(unsent == 1 ? "change" : "changes") and removes Marfa's copy of your memos from this Mac.")
-            }
-        } else if unsent > 0 {
-            lines.append("Your memos on this Mac already have that text. Signing out deletes the \(unsent == 1 ? "change" : "changes") that waited to be sent.")
+            lines.append("Memos can copy \(count) into Memos first, so you can keep writing here.")
         } else {
             lines.append("Your memos are already on this Mac.")
+        }
+        if unsent > 0 {
+            let changes = unsent == 1 ? "1 change hasn't" : "\(unsent) changes haven't"
+            lines.append("\(changes) reached Marfa, and \(leaveTitle) deletes \(unsent == 1 ? "it" : "them").")
         }
         lines.append("Your notes in Marfa don't change.")
         return lines.joined(separator: " ")
