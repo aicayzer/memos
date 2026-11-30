@@ -372,7 +372,7 @@ struct MarfaLiveTests {
             let marfa = try #require(try await store.marfaStore())
             await marfa.holdDrains(true)
             let memo = try await store.create(markdown: "# Written just before\n")
-            // The count follows the copy's word that its queue changed.
+            // Counted before create returns, and still queued while drains are held.
             try await waitUntil(timeout: .seconds(10)) { (await store.marfaStatus()?.unsent ?? 0) > 0 }
             let status = try await store.setPlace(.feed)
             #expect(status.marfa?.tier == .feed)

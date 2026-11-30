@@ -951,6 +951,192 @@ final class Flag: Sendable {
         #expect(place.scopes.contains("edge.references:write"))
     }
 
+    /// The first refresh reads the queue, then waits. The second create finishes and counts both writes. The first
+    /// refresh then resumes and must leave that count alone.
+    @Test func anOlderRefreshDoesNotReplaceANewerCount() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let hold = RefreshHold()
+        defer { hold.resume() }
+        await store.setRefreshPause { await hold.pause() }
+        async let first = store.create(markdown: "First\n")
+        await hold.untilPaused()
+        let second = try await store.create(markdown: "Second\n")
+        #expect(await store.status().unsent == 2)
+        #expect(await store.status().waiting == 2)
+        #expect(second.markdown == "Second\n")
+        hold.resume()
+        let saved = try await first
+        #expect(saved.markdown == "First\n")
+        let status = await store.status()
+        #expect(status.unsent == 2)
+        #expect(status.waiting == 2)
+        let queued = try await store.copy.queue.all()
+        #expect(queued.contains { Self.body(of: $0) == "First\n" })
+        #expect(queued.contains { Self.body(of: $0) == "Second\n" })
+        await store.setRefreshPause(nil)
+        await store.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// The newer refresh has read both writes and is held before it publishes. The older create must not
+    /// return in that window. Once the newer refresh publishes, both counts are 2 and both texts stay queued.
+    @Test func anOlderCreateWaitsForTheNewerRefreshToPublish() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let pause = QueuedPause()
+        let notice = WaitNotice()
+        defer { pause.releaseAll() }
+        await store.setRefreshPause { await pause.pause() }
+        // Hop off the store: this runs before the wait suspends.
+        await store.setRefreshWaiting { Task { notice.waiting() } }
+
+        let older = Task { () -> MarfaStatus in
+            defer { notice.returned() }
+            _ = try await store.create(markdown: "First\n")
+            return await store.status()
+        }
+        await pause.untilParked(0)
+        let newer = Task { () -> MarfaStatus in
+            _ = try await store.create(markdown: "Second\n")
+            return await store.status()
+        }
+        await pause.untilParked(1)
+
+        async let decided = notice.untilDecided()
+        pause.release(0)
+        let waiting = await decided
+        let during = await store.status()
+        #expect(waiting)
+        #expect(during.unsent == 0)
+        #expect(during.waiting == 0)
+
+        pause.release(1)
+        let olderStatus = try await older.value
+        let newerStatus = try await newer.value
+        #expect(olderStatus.unsent == 2)
+        #expect(olderStatus.waiting == 2)
+        #expect(newerStatus.unsent == 2)
+        #expect(newerStatus.waiting == 2)
+        let status = await store.status()
+        #expect(status.unsent == 2)
+        #expect(status.waiting == 2)
+        let queued = try await store.copy.queue.all()
+        #expect(queued.contains { Self.body(of: $0) == "First\n" })
+        #expect(queued.contains { Self.body(of: $0) == "Second\n" })
+        await store.setRefreshPause(nil)
+        await store.setRefreshWaiting(nil)
+        await store.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// The newer refresh's first count read fails and publishes nothing. Its next read is held before
+    /// it publishes. The older create waits. Both then count 2, and both texts stay queued.
+    @Test func anOlderCreateWaitsWhenTheNewerReadFails() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "copy/memos.marfa").path
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        let pause = QueuedPause()
+        let notice = WaitNotice()
+        let failNext = Mutex(true)
+        defer { pause.releaseAll() }
+        await store.setRefreshPause { await pause.pause() }
+        // Hop off the store: this runs before the wait suspends.
+        await store.setRefreshWaiting { Task { notice.waiting() } }
+
+        let older = Task { () -> MarfaStatus in
+            defer { notice.returned() }
+            _ = try await store.create(markdown: "First\n")
+            return await store.status()
+        }
+        await pause.untilParked(0)
+        // The next count read is the newer refresh's first try.
+        await store.setRefreshCountFailure {
+            let fail = failNext.withLock { flag -> Bool in
+                defer { flag = false }
+                return flag
+            }
+            if fail { throw FailedCountRead() }
+        }
+        let newer = Task { () -> MarfaStatus in
+            _ = try await store.create(markdown: "Second\n")
+            return await store.status()
+        }
+        await pause.untilParked(1)
+
+        async let decided = notice.untilDecided()
+        pause.release(0)
+        let waiting = await decided
+        let during = await store.status()
+        #expect(waiting)
+        #expect(during.unsent == 0)
+        #expect(during.waiting == 0)
+
+        pause.release(1)
+        let olderStatus = try await older.value
+        let newerStatus = try await newer.value
+        #expect(olderStatus.unsent == 2)
+        #expect(olderStatus.waiting == 2)
+        #expect(newerStatus.unsent == 2)
+        #expect(newerStatus.waiting == 2)
+        let status = await store.status()
+        #expect(status.unsent == 2)
+        #expect(status.waiting == 2)
+        let queued = try await store.copy.queue.all()
+        #expect(queued.contains { Self.body(of: $0) == "First\n" })
+        #expect(queued.contains { Self.body(of: $0) == "Second\n" })
+        await store.setRefreshPause(nil)
+        await store.setRefreshWaiting(nil)
+        await store.setRefreshCountFailure(nil)
+        await store.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// The follow is not started. The fake copy refuses the image, the create throws, and the queued text still counts.
+    @Test func aCreateWhoseImageCantBeAttachedStillCounts() async throws {
+        let png = MarfaFixture.png(4)
+        let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: false)
+        #expect(try await store.save(png).path == path)
+        let typed = "Typed\n\n![](\(path))\n"
+        await #expect(throws: (any Error).self) { _ = try await store.create(markdown: typed) }
+        let status = await store.status()
+        #expect(status.unsent == 1)
+        #expect(status.waiting == 1)
+        #expect(try await fake.copy.queue.all().contains { Self.body(of: $0) == typed })
+        await store.close()
+    }
+
+    /// The same failure on an edit: the text is queued, the image is refused, and the count includes the edit.
+    @Test func anEditWhoseImageCantBeAttachedStillCounts() async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let png = MarfaFixture.png(5)
+        let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
+        let fake = WorkingCopy.fake(items: [seeded], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: false)
+        #expect(try await store.save(png).path == path)
+        let id = try #require(UUID(uuidString: seeded.id))
+        let typed = "Typed\n\n![](\(path))\n"
+        await #expect(throws: (any Error).self) {
+            _ = try await store.update(id, markdown: typed, expecting: "Seeded\n")
+        }
+        let status = await store.status()
+        #expect(status.unsent == 1)
+        #expect(status.waiting == 1)
+        #expect(try await fake.copy.queue.all().contains { Self.body(of: $0) == typed })
+        await store.close()
+    }
+
     static let refusals = [Refusal(reason: "validation", code: "too_large", message: "The memo is too long."),
                            Refusal(reason: "invalid_properties", code: "invalid_properties", message: nil)]
 
@@ -1137,6 +1323,155 @@ final class Flag: Sendable {
             _ = try MarfaAccount.credential(server: server, keychain: keychain.keychain)
         }
         #expect(MarfaAccount.KeychainUnreadable(underlying: MarfaFixture.offline).errorDescription?.contains("Unlock the keychain") == true)
+    }
+}
+
+private struct FailedCountRead: Error {}
+
+/// The first caller waits until `resume()`. Later callers return at once.
+private final class RefreshHold: Sendable {
+    private struct State {
+        var holding: CheckedContinuation<Void, Never>?
+        var entered: CheckedContinuation<Void, Never>?
+        var paused = false
+        var resumed = false
+    }
+
+    private let state = Mutex(State())
+
+    func pause() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (pass, entered) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+                if state.paused { return (true, nil) }
+                state.paused = true
+                let entered = state.entered
+                state.entered = nil
+                if state.resumed { return (true, entered) }
+                state.holding = cont
+                return (false, entered)
+            }
+            // Off this call, so the store suspends before the test starts the next create.
+            if let entered { Task { entered.resume() } }
+            if pass { cont.resume() }
+        }
+    }
+
+    func untilPaused() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let already = state.withLock { state -> Bool in
+                if state.paused { return true }
+                state.entered = cont
+                return false
+            }
+            if already { cont.resume() }
+        }
+    }
+
+    func resume() {
+        let holding = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.resumed = true
+            let holding = state.holding
+            state.holding = nil
+            return holding
+        }
+        holding?.resume()
+    }
+}
+
+/// Parks each refresh until that arrival is released. `releaseAll` lets a late arrival through.
+private final class QueuedPause: Sendable {
+    private struct State {
+        var next = 0
+        var parked: [Int: CheckedContinuation<Void, Never>] = [:]
+        var arrived: [Int: CheckedContinuation<Void, Never>] = [:]
+        var released: Set<Int> = []
+        var open = false
+    }
+
+    private let state = Mutex(State())
+
+    func pause() async {
+        let ticket = state.withLock { state -> Int in
+            let ticket = state.next
+            state.next += 1
+            return ticket
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (pass, arrived) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+                let arrived = state.arrived.removeValue(forKey: ticket)
+                if state.open || state.released.contains(ticket) { return (true, arrived) }
+                state.parked[ticket] = cont
+                return (false, arrived)
+            }
+            if let arrived { Task { arrived.resume() } }
+            if pass { cont.resume() }
+        }
+    }
+
+    func untilParked(_ ticket: Int) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let resumeNow = state.withLock { state -> Bool in
+                if state.parked[ticket] != nil || state.released.contains(ticket) || state.open { return true }
+                state.arrived[ticket] = cont
+                return false
+            }
+            if resumeNow { cont.resume() }
+        }
+    }
+
+    func release(_ ticket: Int) {
+        let parked = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.released.insert(ticket)
+            return state.parked.removeValue(forKey: ticket)
+        }
+        parked?.resume()
+    }
+
+    func releaseAll() {
+        let pending = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.open = true
+            let pending = Array(state.parked.values) + Array(state.arrived.values)
+            state.parked.removeAll()
+            state.arrived.removeAll()
+            return pending
+        }
+        for continuation in pending { continuation.resume() }
+    }
+}
+
+/// The first of "the refresh is waiting" and "the older create returned".
+private final class WaitNotice: Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<Bool, Never>?
+        var result: Bool?
+    }
+
+    private let state = Mutex(State())
+
+    func untilDecided() async -> Bool {
+        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            let immediate = state.withLock { state -> Bool? in
+                if let result = state.result { return result }
+                state.continuation = cont
+                return nil
+            }
+            if let immediate { cont.resume(returning: immediate) }
+        }
+    }
+
+    func waiting() { finish(true) }
+
+    func returned() { finish(false) }
+
+    private func finish(_ waiting: Bool) {
+        let continuation = state.withLock { state -> CheckedContinuation<Bool, Never>? in
+            if state.result != nil { return nil }
+            state.result = waiting
+            let continuation = state.continuation
+            state.continuation = nil
+            return continuation
+        }
+        continuation?.resume(returning: waiting)
     }
 }
 

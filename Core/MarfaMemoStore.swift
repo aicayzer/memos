@@ -111,6 +111,46 @@ struct MarfaStatus: Equatable, Sendable {
     }
 }
 
+/// One generation settles when it publishes. An older refresh waits here, so the store suspends
+/// and the newer refresh can run.
+private final class RefreshGate: Sendable {
+    private struct Waiter {
+        var generation: Int
+        var continuation: CheckedContinuation<Void, Never>
+    }
+
+    private struct State {
+        var settled = 0
+        var waiters: [Waiter] = []
+    }
+
+    private let state = Mutex(State())
+
+    func settle(_ generation: Int) {
+        let ready = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            guard generation > state.settled else { return [] }
+            state.settled = generation
+            let ready = state.waiters.filter { $0.generation < generation }.map(\.continuation)
+            state.waiters.removeAll { $0.generation < generation }
+            return ready
+        }
+        // Off this call, so a waiter that needs the store does not run inside settle.
+        for continuation in ready { Task.detached { continuation.resume() } }
+    }
+
+    /// Returns at once when a newer generation has already settled. Otherwise waits, and tells `onWait` first.
+    func wait(after generation: Int, onWait: (@Sendable () -> Void)?) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let waiting = state.withLock { state -> Bool in
+                if state.settled > generation { return false }
+                state.waiters.append(Waiter(generation: generation, continuation: continuation))
+                return true
+            }
+            if waiting { onWait?() } else { continuation.resume() }
+        }
+    }
+}
+
 /// Memos kept as items in a working copy of a person's Marfa. Reads come only from the copy; writes are
 /// queued there and sent by a drain, so everything works offline and nothing waits on the server.
 actor MarfaMemoStore: MemoStore, ImageStore {
@@ -157,6 +197,16 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var tagOrImageWrites: Set<String> = []
     /// The favorite Marfa holds for each memo whose last favorite change it refused or holds back, by item.
     private var favoriteNotSaved: [String: Bool] = [:]
+    /// Nil in the app. A test holds a refresh here once that refresh has read the queue.
+    private var refreshPause: (@Sendable () async -> Void)?
+    /// Nil in the app. A test throws from here to fail a count read.
+    private var refreshCountFailure: (@Sendable () throws -> Void)?
+    /// Nil in the app. Called once a superseded refresh is waiting. A caller hops before touching the store.
+    private var refreshWaiting: (@Sendable () -> Void)?
+    /// The newest refresh. An older one publishes nothing once this has moved on.
+    private var refreshGeneration = 0
+    /// Settles a refresh once it has published.
+    private let refreshGate = RefreshGate()
     /// Set while the copy holds another tier than the place's, until a fill for the place ends.
     private var restoring = false
     private var problem: String?
@@ -505,15 +555,17 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private func insert(_ markdown: String, favorite: Bool = false, createdAt: Date = .now) async throws -> Memo {
         let id = try await queueCreate(markdown, favorite: favorite, createdAt: createdAt)
         observed[id] = markdown
-        requestDrain()
-        return try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        let memo = try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        await publishCountThenDrain()
+        return memo
     }
 
     /// Queues a new memo, under a new ID unless `id` names one, with its title, its creation date as `occurred_at`,
     /// and its images.
-    private func queueCreate(_ markdown: String, favorite: Bool, createdAt: Date, id given: UUID? = nil) async throws -> UUID {
+    private func queueCreate(_ markdown: String, favorite: Bool, createdAt: Date, id given: UUID? = nil,
+                             countFailedImage: Bool = true) async throws -> UUID {
         let id = try await queueItem(markdown, favorite: favorite, createdAt: createdAt, id: given)
-        try await attach(ImageReference.references(in: markdown), to: id)
+        try await attachQueued(ImageReference.references(in: markdown), to: id, countFailure: countFailedImage)
         return id
     }
 
@@ -578,10 +630,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         // keeps both texts if its own changed since, where the type's merge policy keeps both copies of `body`.
         _ = try await copy.items.updateAsRead(id.marfaID, Edit(properties: Self.edit(markdown, of: item), baseVersion: item.version))
         let added = ImageReference.references(in: markdown).subtracting(ImageReference.references(in: current.markdown))
-        try await attach(added, to: id)
+        try await attachQueued(added, to: id)
         observed[id] = markdown
-        requestDrain()
-        return try await queuedMemo(id, markdown: markdown, favorite: current.favorite)
+        let memo = try await queuedMemo(id, markdown: markdown, favorite: current.favorite)
+        await publishCountThenDrain()
+        return memo
     }
 
     func setFavorite(_ id: Memo.ID, _ favorite: Bool) async throws -> Memo {
@@ -607,8 +660,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         let tagged = item.tags.contains(MarfaPlace.favoriteTag)
         if favorite, !tagged { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: id.marfaID) }
         if !favorite, tagged { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: id.marfaID) }
-        requestDrain()
-        return try await queuedMemo(id, markdown: item.properties["body"]?.string ?? "", favorite: favorite)
+        let memo = try await queuedMemo(id, markdown: item.properties["body"]?.string ?? "", favorite: favorite)
+        await publishCountThenDrain()
+        return memo
     }
 
     func delete(_ id: Memo.ID) async throws {
@@ -627,7 +681,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }
         _ = try await copy.items.delete(id.marfaID)
         observed[id] = nil
-        requestDrain()
+        await publishCountThenDrain()
     }
 
     private func writable() throws {
@@ -796,8 +850,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         await letGo(refused.writes)
         observed[refused.memo.id] = nil
         observed[id] = markdown
-        requestDrain()
-        return try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        let memo = try await queuedMemo(id, markdown: markdown, favorite: favorite)
+        await publishCountThenDrain()
+        return memo
     }
 
     /// Lets go of writes, each before any it depends on: a refused write is discarded, and a held one withdrawn,
@@ -831,6 +886,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             drainAsked = false
             requestDrain()
         }
+    }
+
+    /// Publishes the count, then asks for a drain. The drain counts again afterwards, so asking first holds the write.
+    private func publishCountThenDrain() async {
+        await refreshUnsent()
+        requestDrain()
     }
 
     /// Drains run one at a time; a request during one runs another after it. None runs while frozen.
@@ -988,6 +1049,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }
         // A drain since the read, such as the follow's own, leaves its answers for the next read.
         _ = try? await copy.queue.forgetAnswered(ids: writes.map(\.id))
+        await refreshUnsent()
         return (problems, told)
     }
 
@@ -1014,11 +1076,37 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         return "Marfa didn't accept a change (\(refusal.reason.replacingOccurrences(of: "_", with: " ")))."
     }
 
+    /// Sets the test pause. Nil in the app.
+    func setRefreshPause(_ pause: (@Sendable () async -> Void)?) {
+        refreshPause = pause
+    }
+
+    /// Sets the test failure for a count read. Nil in the app.
+    func setRefreshCountFailure(_ failure: (@Sendable () throws -> Void)?) {
+        refreshCountFailure = failure
+    }
+
+    /// Sets the test notice for a superseded refresh that is waiting. Nil in the app.
+    func setRefreshWaiting(_ waiting: (@Sendable () -> Void)?) {
+        refreshWaiting = waiting
+    }
+
     /// Counts the queue: every write Marfa hasn't taken, those that can still go, and those that can't, by why.
+    /// `status` reads this cache, so a method that changes the queue awaits this before it returns. The follow
+    /// refreshes too, once the copy reports the change, and that report can arrive after the method has returned.
+    /// A refresh publishes only while it is still the latest. An older one waits for that publish, then writes nothing.
+    /// A failed read tries this generation again and publishes nothing.
     private func refreshUnsent() async {
-        guard let all = try? await copy.queue.all() else { return }
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        guard let all = await queueForCount(generation) else { return }
+        if let refreshPause { await refreshPause() }
+        guard generation == refreshGeneration else {
+            await deferToNewer(generation)
+            return
+        }
         let writes = all.filter { !lettingGo.contains($0.id) }
-        unsent = writes.filter {
+        let unsent = writes.filter {
             switch $0.verdict {
             case nil, .blocked?: true
             default: false
@@ -1026,6 +1114,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }.count
         let byID = Dictionary(writes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let refusedItems = await refusedCreates(in: writes)
+        guard generation == refreshGeneration else {
+            await deferToNewer(generation)
+            return
+        }
         var stuck: [MarfaStatus.Stuck: Int] = [:]
         var waiting = 0
         var shown: Set<String> = []
@@ -1037,10 +1129,47 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 waiting += 1
             }
         }
-        self.stuck = stuck
+        let favoriteNotSaved = Self.favoritesNotSaved(in: writes)
+        self.unsent = unsent
         self.waiting = waiting
-        tagOrImageWrites = shown
-        favoriteNotSaved = Self.favoritesNotSaved(in: writes)
+        self.stuck = stuck
+        self.tagOrImageWrites = shown
+        self.favoriteNotSaved = favoriteNotSaved
+        refreshGate.settle(generation)
+    }
+
+    /// The queue for this generation. A failed read tries again; a newer refresh ends it.
+    /// A cancelled read stops. While this generation is still the latest, it settles without a count, so an older refresh is not left waiting.
+    private func queueForCount(_ generation: Int) async -> [QueuedWrite]? {
+        while generation == refreshGeneration {
+            do {
+                if let refreshCountFailure { try refreshCountFailure() }
+                return try await copy.queue.all()
+            } catch {
+                if Task.isCancelled || Self.readWasCancelled(error) { break }
+                guard generation == refreshGeneration else { break }
+                // Lets another refresh start before this generation reads again.
+                await Task.yield()
+            }
+        }
+        guard generation == refreshGeneration else {
+            await deferToNewer(generation)
+            return nil
+        }
+        refreshGate.settle(generation)
+        return nil
+    }
+
+    /// The queue throws this when the task that asked was cancelled, which is not a failed count.
+    private static func readWasCancelled(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if case .canceled = error as? MarfaError { return true }
+        return false
+    }
+
+    /// Publishes nothing. Waits until a newer refresh has published.
+    private func deferToNewer(_ generation: Int) async {
+        await refreshGate.wait(after: generation, onWait: refreshWaiting)
     }
 
     /// Why a write can't go to Marfa, or nil when it can or Marfa took it. A write waiting behind another can't go
@@ -1122,14 +1251,14 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// Brings a memo from this Mac in. A memo the filled copy holds is reconciled with it by `TextRule`, against
     /// `base`, the body Marfa had when the memos last left it, when that is known. Every other memo is created under
     /// a new ID, so no create ever names an ID Marfa may hold out of the copy's sight. Nothing is sent until the
-    /// conversion is committed.
+    /// conversion is committed. The queue is counted when the store starts, not once for each memo.
     func bring(_ memo: Memo, base: String?) async throws -> Brought {
         guard memo.id.isVersion7, let item = try await held(memo.id), let current = self.memo(of: item) else {
-            return .created(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt))
+            return .created(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt, countFailedImage: false))
         }
         switch TextRule.decide(here: memo.markdown, there: current.markdown, base: base) {
         case .keepApart:
-            return .keptBoth(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt))
+            return .keptBoth(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt, countFailedImage: false))
         case .nothing:
             return .keptMarfa
         case .write:
@@ -1197,6 +1326,15 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     func removeOrphans(keeping used: Set<String>) {
         // An image is an item in Marfa that other devices may still show, so the app never deletes one.
+    }
+
+    /// Attaches images after the memo's text is queued. A failure still counts that text, then throws, unless the
+    /// caller is about to discard the copy.
+    private func attachQueued(_ paths: Set<String>, to id: UUID, countFailure: Bool = true) async throws {
+        do { try await attach(paths, to: id) } catch {
+            if countFailure { await refreshUnsent() }
+            throw error
+        }
     }
 
     private func attach(_ paths: Set<String>, to id: UUID) async throws {

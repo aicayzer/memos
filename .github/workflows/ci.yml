@@ -5,7 +5,7 @@ name: CI
 #
 # A draft runs the quick lane only and reports as `Draft CI`, so the required
 # `CI result` stays pending until the pull request is ready. App and UI run on
-# hosted macOS workers and wait for Editor, so a format slip costs seconds.
+# hosted macOS workers and share a Debug build that waits for Editor.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -67,16 +67,15 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
-  app:
-    name: App
+  debug-tests:
+    name: Build Debug tests
     # A failed Editor skips this lane, and the roll-up reports it.
     needs: [changes, editor]
     # Drafts run only the fast lanes; marking the pull request ready runs the rest.
     if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # Public pull requests run only on hosted workers.
     runs-on: xcode-27
-    # The marfa-swift package compiles once for testing and again for Release, about 12 minutes each.
-    timeout-minutes: 40
+    timeout-minutes: 20
     env:
       SIGNING: CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
     steps:
@@ -104,39 +103,39 @@ jobs:
           xcodegen generate
           git diff --exit-code -- Memos.xcodeproj App/Info.plist App/Memos.entitlements
           test -z "$(git ls-files --others --exclude-standard Memos.xcodeproj App/Info.plist App/Memos.entitlements)"
-      # The editor bundle builds here once; the later steps find it up to date.
-      - name: Build for testing
+      - name: Build UI tests
+        run: |
+          xcodebuild -project Memos.xcodeproj -scheme 'Memos UI Tests' -configuration Debug -destination 'platform=macOS' \
+            -derivedDataPath build -testPlan UI $SIGNING build-for-testing > ui-build.log 2>&1 \
+            || { grep -E 'error:' ui-build.log | sort -u | head -40; exit 1; }
+      # Building the UI scheme removes the unit test plug-in from the shared host.
+      - name: Build unit and window tests
         run: |
           xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
-            -derivedDataPath build $SIGNING build-for-testing > build.log 2>&1 \
+            -derivedDataPath build -testPlan Full $SIGNING build-for-testing > build.log 2>&1 \
             || { grep -E 'error:' build.log | sort -u | head -40; exit 1; }
-      - name: Unit and window tests
-        run: |
-          xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
-            -derivedDataPath build -testPlan Full -resultBundlePath build/Full.xcresult \
-            $SIGNING test-without-building > test.log 2>&1 \
-            || { grep -E 'error:|failed' test.log | sort -u | head -40; exit 1; }
-      - name: Build Release app
-        run: |
-          xcodebuild -quiet -project Memos.xcodeproj -scheme Memos -configuration Release \
-            -destination 'generic/platform=macOS' -derivedDataPath build-release \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+      - name: Pack signed test products
+        # Artifact zip extraction loses the apps' executable bits and framework symlinks.
+        run: tar -C build/Build -czf memos-debug-tests.tar.gz Products
+      - uses: actions/upload-artifact@v7
+        with:
+          path: memos-debug-tests.tar.gz
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: app-test-results
+          name: debug-build-logs
           retention-days: 7
-          path: |
-            *.log
-            build/*.xcresult
+          path: '*build.log'
 
-  ui:
-    name: UI
-    needs: [changes, editor]
-    if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    # The UI tests take over the screen, so they run only on a hosted worker.
+  app:
+    name: App
+    needs: debug-tests
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Require a hosted runner
         run: |
@@ -155,16 +154,61 @@ jobs:
           XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
           echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
           "$XCODE/Contents/Developer/usr/bin/xcodebuild" -version
+      - uses: actions/download-artifact@v8
+        with:
+          name: memos-debug-tests.tar.gz
+          path: build/Build
+      - name: Unit and window tests
+        shell: bash
+        run: |
+          tar -xzf build/Build/memos-debug-tests.tar.gz -C build/Build
+          xcodebuild test-without-building -xctestrun build/Build/Products/*_Full*.xctestrun \
+            -destination 'platform=macOS' -resultBundlePath build/Full.xcresult 2>&1 | tee test.log
+      - name: Build Release app
+        run: |
+          xcodebuild -quiet -project Memos.xcodeproj -scheme Memos -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build-release \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: app-test-results
+          retention-days: 7
+          path: |
+            *.log
+            build/*.xcresult
+
+  ui:
+    name: UI
+    needs: debug-tests
+    # The UI tests take over the screen, so they run only on a hosted worker.
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Require a hosted runner
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "This lane runs only on a GitHub-hosted runner." >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: memos-debug-tests.tar.gz
+          path: build-ui/Build
+      - name: Select Xcode
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          "$XCODE/Contents/Developer/usr/bin/xcodebuild" -version
       - name: Test application interactions
+        shell: bash
         env:
           TEST_RUNNER_MEMOS_UI_TESTS: 1
         run: |
+          tar -xzf build-ui/Build/memos-debug-tests.tar.gz -C build-ui/Build
           sudo /usr/sbin/DevToolsSecurity -enable
-          xcodebuild -project 'Memos.xcodeproj' -scheme 'Memos UI Tests' -configuration Debug \
-            -destination 'platform=macOS' -derivedDataPath build-ui -resultBundlePath build-ui/Interactions.xcresult \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
-            test > ui.log 2>&1 \
-            || { grep -E 'error:|failed' ui.log | sort -u | head -40; exit 1; }
+          xcodebuild test-without-building -xctestrun build-ui/Build/Products/*_UI*.xctestrun \
+            -destination 'platform=macOS' -resultBundlePath build-ui/Interactions.xcresult 2>&1 | tee ui.log
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -179,7 +223,7 @@ jobs:
   # failed classifier, does not.
   result:
     name: ${{ github.event.pull_request.draft && 'Draft CI' || 'CI result' }}
-    needs: [changes, editor, app, ui]
+    needs: [changes, editor, debug-tests, app, ui]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
