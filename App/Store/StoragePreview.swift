@@ -1,0 +1,65 @@
+#if DEBUG
+import Foundation
+
+/// A state of the Storage tab drawn from fixed values, chosen with `MEMOS_STORAGE_PREVIEW`, so every state can be
+/// looked at in a real window without a Marfa to reach. Debug builds only.
+struct StoragePreview {
+    enum Dialog {
+        case none
+        case signIn
+        case move(memos: Int)
+        case signOut(SignOutPrompt)
+    }
+
+    let content: StorageContent
+    let dialog: Dialog
+
+    static let variable = "MEMOS_STORAGE_PREVIEW"
+
+    static let current: StoragePreview? = ProcessInfo.processInfo.environment[variable].flatMap(named)
+
+    private static let place = MarfaPlace(server: "https://marfa.castell.example", tier: .library, tags: [], store: "")
+    private static let recovery = URL(fileURLWithPath: "/Previous Storage")
+
+    private static func status(_ mode: StorageStatus.Mode, recovery: Bool = true) -> StorageStatus {
+        StorageStatus(mode: mode, location: URL(fileURLWithPath: mode == .markdown ? "/Memos" : "/Library"),
+                      recovery: recovery ? Self.recovery : nil, marfa: mode == .marfa ? place : nil)
+    }
+
+    private static func content(_ marfa: MarfaStatus?, move: MarfaMoveProgress? = nil) -> StorageContent {
+        StorageContent(status: status(.marfa), marfa: marfa, ownerName: "Mira Castell", move: move, converting: move != nil)
+    }
+
+    static func named(_ name: String) -> StoragePreview? {
+        let upToDate = MarfaStatus(connection: .following, unsent: 0)
+        switch name {
+        case "inside":
+            return StoragePreview(content: StorageContent(status: status(.inside, recovery: false), marfa: nil, ownerName: nil, move: nil, converting: false), dialog: .none)
+        case "markdown":
+            return StoragePreview(content: StorageContent(status: status(.markdown), marfa: nil, ownerName: nil, move: nil, converting: false), dialog: .none)
+        case "marfa":
+            return StoragePreview(content: content(upToDate), dialog: .none)
+        case "offline":
+            return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3)), dialog: .none)
+        case "held":
+            let held = MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .heldBack: 1, .signIn: 1])
+            return StoragePreview(content: content(held), dialog: .none)
+        case "signin":
+            return StoragePreview(content: StorageContent(status: status(.inside, recovery: false), marfa: nil, ownerName: nil, move: nil, converting: false),
+                                  dialog: .signIn)
+        case "move":
+            return StoragePreview(content: StorageContent(status: status(.inside, recovery: false), marfa: nil, ownerName: nil, move: nil, converting: false),
+                                  dialog: .move(memos: 342))
+        case "moving":
+            return StoragePreview(content: content(nil, move: MarfaMoveProgress(done: 120, total: 342)), dialog: .none)
+        case "signout":
+            return StoragePreview(content: content(upToDate), dialog: .signOut(SignOutPrompt(memos: 342, unsent: 0, copies: true)))
+        case "signout-unsent":
+            return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3)),
+                                  dialog: .signOut(SignOutPrompt(memos: 342, unsent: 3, copies: true)))
+        default:
+            return nil
+        }
+    }
+}
+#endif

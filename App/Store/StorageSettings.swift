@@ -2,6 +2,18 @@ import AppKit
 import Marfa
 import SwiftUI
 
+/// What the person is shown before signing out: the alert's words and the writes it counted, which the store
+/// checks are still all that is unsent.
+struct PendingSignOut: Equatable {
+    var prompt: SignOutPrompt
+    var writes: UnsentWrites?
+}
+
+struct ChosenFolder {
+    let folder: URL
+    let count: Int
+}
+
 extension AppModel {
     func refreshStorage() async {
         guard let library = store as? LibraryStore else { return }
@@ -11,6 +23,14 @@ extension AppModel {
             storageStatus = try? await library.storedStatus()
         }
         marfaStatus = await library.marfaStatus()
+        guard marfaOwnerName == nil, !AppDelegate.isTestHost,
+              let place = storageStatus?.marfa ?? storageStatus?.retiredMarfa, let server = URL(string: place.server) else { return }
+        marfaOwnerName = await MarfaAccount.ownerName(server: server)
+    }
+
+    /// How many memos the library holds, for the words of an alert.
+    func memoCount() async -> Int {
+        (try? await store.list(matching: nil).count) ?? 0
     }
 
     /// Asks for a folder Memos made and says how many memos it holds, refusing any other folder.
@@ -79,15 +99,25 @@ extension AppModel {
         marfaStatus = await library.marfaStatus()
     }
 
-    func moveToMarfa(server: URL, tier: MarfaPlace.Tier, tags: [String]) async {
+    func moveToMarfa(server: URL) async {
         guard !convertingStorage, let library = store as? LibraryStore else { return }
         convertingStorage = true
-        defer { convertingStorage = false }
+        defer {
+            convertingStorage = false
+            marfaMove = nil
+        }
         guard await flush() else { return }
         storageError = nil
+        marfaMove = MarfaMoveProgress(done: 0, total: await memoCount())
         do {
-            let move = try await library.convertToMarfa(server: server.absoluteString, tier: tier, tags: tags)
+            let move = try await library.convertToMarfa(server: server.absoluteString) { [weak self] done, total in
+                Task { @MainActor in
+                    guard let self, done >= self.marfaMove?.done ?? 0 else { return }
+                    self.marfaMove = MarfaMoveProgress(done: done, total: total)
+                }
+            }
             storageStatus = move.status
+            marfaOwnerName = nil
             await followMovedIDs(move.remapped)
             storageNotice = "Your memos are in Marfa. Changes are sent whenever Marfa can be reached."
             if move.keptApart > 0 {
@@ -97,62 +127,111 @@ extension AppModel {
             didConvertStorage()
         } catch { storageError = error.localizedDescription }
         marfaStatus = await library.marfaStatus()
+        await refreshStorage()
     }
 
     /// After a new sign-in, the copy is opened again with it; queued changes are kept and sent.
     func marfaSignedIn() async {
         guard let library = store as? LibraryStore else { return }
         await library.reconnectMarfa()
+        marfaOwnerName = nil
         storeChanged()
+        await refreshStorage()
     }
 
-    func retiredMarfaUnsent() async -> UnsentWrites? {
-        guard let library = store as? LibraryStore else { return nil }
-        do { return try await library.retiredMarfaUnsent() }
-        catch { storageError = error.localizedDescription; return nil }
-    }
-
-    func signOutOfMarfa(confirming unsent: UnsentWrites) async {
-        guard let library = store as? LibraryStore, let place = storageStatus?.retiredMarfa else { return }
+    /// The words of the sign-out alert and the writes they count, or nil when there is no Marfa to sign out of.
+    func prepareSignOut() async -> PendingSignOut? {
+        guard let library = store as? LibraryStore, let status = storageStatus else { return nil }
+        let inMarfa = status.mode == .marfa
         do {
-            try await library.forgetRetiredMarfa(confirming: unsent)
+            let writes = inMarfa ? try await library.marfaUnsent() : try await library.retiredMarfaUnsent()
+            let memos = inMarfa ? await memoCount() : 0
+            return PendingSignOut(prompt: SignOutPrompt(memos: memos, unsent: writes?.writes.count ?? 0, copies: inMarfa), writes: writes)
+        } catch {
+            storageError = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Signs out of Marfa. Copying first leaves the memos inside Memos, so what was typed is kept; without
+    /// copying, Marfa's copy is removed from this Mac and the changes the alert counted are lost.
+    func signOutOfMarfa(_ pending: PendingSignOut, copying: Bool) async {
+        guard let library = store as? LibraryStore, !convertingStorage, let status = storageStatus,
+              let place = status.marfa ?? status.retiredMarfa else { return }
+        convertingStorage = true
+        defer { convertingStorage = false }
+        guard await flush() else { return }
+        storageError = nil
+        do {
+            if status.mode == .marfa, copying {
+                storageStatus = try await library.convert(toMarkdown: false)
+                await followRecreatedMemos()
+                didConvertStorage()
+                if let writes = try await library.retiredMarfaUnsent() { try await library.forgetRetiredMarfa(confirming: writes) }
+            } else if status.mode == .marfa {
+                guard let writes = pending.writes else { return }
+                storageStatus = try await library.leaveMarfa(confirming: writes)
+                await followRecreatedMemos()
+                didConvertStorage()
+            } else if let writes = pending.writes {
+                try await library.forgetRetiredMarfa(confirming: writes)
+            }
             if let server = URL(string: place.server) { try await MarfaAccount.signOut(server: server) }
+            marfaOwnerName = nil
             storageNotice = "Signed out of Marfa."
         } catch { storageError = MarfaAccount.message(for: error) }
         await refreshStorage()
     }
 }
 
-struct ChosenFolder {
-    let folder: URL
-    let count: Int
-}
-
 struct StorageSettingsView: View {
+    /// What a sign-in sheet is for.
+    private struct SignInRequest: Identifiable {
+        enum Purpose { case move, again }
+        let id = UUID()
+        var address: String
+        var purpose: Purpose
+    }
+
+    private struct PendingMove: Identifiable {
+        let id = UUID()
+        var server: URL
+        var prompt: MovePrompt
+    }
+
     @Environment(AppModel.self) private var model
     @State private var requested: StorageStatus.Mode?
-    @State private var settingUpMarfa = false
-    @State private var signingInAgain = false
+    @State private var signIn: SignInRequest?
+    @State private var signedInTo: URL?
+    @State private var move: PendingMove?
+    @State private var signOut: PendingSignOut?
     @State private var chosenFolder: ChosenFolder?
-    @State private var signOutWrites: UnsentWrites?
+
+    private var content: StorageContent {
+        #if DEBUG
+        if let preview = StoragePreview.current { return preview.content }
+        #endif
+        return StorageContent(status: model.storageStatus, marfa: model.marfaStatus, ownerName: model.marfaOwnerName,
+                              move: model.marfaMove, converting: model.convertingStorage)
+    }
 
     private var mode: StorageStatus.Mode? { model.storageStatus?.mode }
 
-    private var modeChoice: Binding<StorageStatus.Mode> {
-        Binding(get: { mode ?? .inside }, set: choose)
-    }
-
     private func choose(_ choice: StorageStatus.Mode) {
         guard choice != mode else { return }
-        if choice == .marfa { settingUpMarfa = true } else { requested = choice }
+        if choice == .marfa {
+            signIn = SignInRequest(address: model.storageStatus?.retiredMarfa?.server ?? "", purpose: .move)
+        } else {
+            requested = choice
+        }
     }
 
-    private var unavailable: Bool { model.convertingStorage || model.storageStatus == nil }
-
     var body: some View {
+        let content = content
         Group {
-            storageSection
-            recoverySection
+            storageSection(content)
+            if let place = content.place { placeSection(place) }
+            recoverySection(content)
         }
         .tint(.primary)
         .confirmationDialog("Change memo storage?", isPresented: shown($requested), titleVisibility: .visible,
@@ -168,25 +247,174 @@ struct StorageSettingsView: View {
         } message: { (chosen: ChosenFolder) in
             Text(Self.folderMessage(chosen))
         }
-        .confirmationDialog("Sign out of Marfa?", isPresented: shown($signOutWrites), titleVisibility: .visible,
-                            presenting: signOutWrites) { (unsent: UnsentWrites) in
-            signOutButtons(unsent)
-        } message: { (unsent: UnsentWrites) in
-            Text(Self.signOutMessage(unsent))
+        .alert(MovePrompt(memos: 0).title, isPresented: shown($move), presenting: move) { (pending: PendingMove) in
+            Button(pending.prompt.move) { Task { await model.moveToMarfa(server: pending.server) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { (pending: PendingMove) in
+            Text(pending.prompt.message)
         }
-        .sheet(isPresented: $settingUpMarfa) {
-            MarfaSetupView()
+        .alert(SignOutPrompt(memos: 0, unsent: 0, copies: true).title, isPresented: shown($signOut), presenting: signOut) { (pending: PendingSignOut) in
+            signOutButtons(pending)
+        } message: { (pending: PendingSignOut) in
+            Text(pending.prompt.message)
         }
-        .sheet(isPresented: $signingInAgain) {
-            if let place = model.storageStatus?.marfa, let server = URL(string: place.server) {
-                MarfaSignInSheet(server: server)
+        .sheet(item: $signIn, onDismiss: signInDismissed) { request in
+            MarfaSignInSheet(address: request.address, editable: request.purpose == .move) { server in
+                signedInTo = request.purpose == .move ? server : nil
+                if request.purpose == .again { Task { await model.marfaSignedIn() } }
             }
         }
-        .task { await model.refreshStorage() }
+        .task {
+            #if DEBUG
+            if let preview = StoragePreview.current { apply(preview); return }
+            #endif
+            while !Task.isCancelled {
+                if !model.convertingStorage { await model.refreshStorage() }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
     }
 
     private func shown<Value>(_ value: Binding<Value?>) -> Binding<Bool> {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+    }
+
+    /// Asks to move only once the sign-in sheet has gone, since an alert can't open over a closing sheet.
+    private func signInDismissed() {
+        guard let server = signedInTo else { return }
+        signedInTo = nil
+        Task { move = PendingMove(server: server, prompt: MovePrompt(memos: await model.memoCount())) }
+    }
+
+    private func signOutTapped() {
+        Task { signOut = await model.prepareSignOut() }
+    }
+
+    private func storageSection(_ content: StorageContent) -> some View {
+        Section {
+            Picker("Keep memos", selection: Binding(get: { content.choice }, set: choose)) {
+                Text("Inside Memos").tag(StorageStatus.Mode.inside)
+                Text("As Markdown files").tag(StorageStatus.Mode.markdown)
+                // Choosing it asks for a sign-in first, which the ellipsis says; once chosen it is only a name.
+                Text(content.choice == .marfa ? "In Marfa" : "In Marfa…").tag(StorageStatus.Mode.marfa)
+            }
+            .disabled(!content.choosable)
+            if let moving = content.moving {
+                movingRow(moving)
+            }
+            if let folder = content.folder {
+                folderRows(folder)
+            }
+            if let account = content.account {
+                accountRow(account)
+            }
+            if let status = content.status {
+                statusRows(status, content: content)
+            }
+            if content.choice != .marfa {
+                LabeledContent("Use a folder you already have") {
+                    Button("Choose…") { Task { chosenFolder = await model.chooseMarkdownFolder() } }
+                        .disabled(!content.choosable)
+                }
+            }
+            if let error = model.storageError {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            }
+            if let notice = model.storageNotice {
+                Text(notice).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Memo Storage")
+        } footer: {
+            Text(content.storageFooter)
+        }
+    }
+
+    private func placeSection(_ place: StorageContent.Place) -> some View {
+        Section {
+            LabeledContent("Place") { Text(place.place) }
+            LabeledContent("Save as") { Text(place.saveAs) }
+            LabeledContent("Tags for new memos") { Text(place.tags) }
+        } header: {
+            Text("Memos in Marfa")
+        } footer: {
+            Text(place.footer)
+        }
+    }
+
+    private func recoverySection(_ content: StorageContent) -> some View {
+        Section {
+            Button("Show Previous Storage") {
+                guard let recovery = model.storageStatus?.recovery else { return }
+                NSWorkspace.shared.activateFileViewerSelecting([recovery])
+            }
+            .disabled(!content.recoveryAvailable)
+        } header: {
+            Text("Recovery")
+        } footer: {
+            Text(content.recoveryFooter)
+        }
+    }
+
+    private func movingRow(_ moving: MarfaMoveProgress) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Moving memos to Marfa…") {
+                Text(moving.words).monospacedDigit().foregroundStyle(.secondary)
+            }
+            ProgressView(value: moving.fraction)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func folderRows(_ name: String) -> some View {
+        LabeledContent("Folder") {
+            HStack(spacing: 8) {
+                Label(name, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                Button("Show in Finder") {
+                    guard let location = model.storageStatus?.location else { return }
+                    NSWorkspace.shared.activateFileViewerSelecting([location])
+                }
+            }
+        }
+    }
+
+    private func accountRow(_ account: StorageContent.Account) -> some View {
+        LabeledContent {
+            Button("Sign Out…", action: signOutTapped)
+                .disabled(model.convertingStorage)
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(account.name ?? account.address)
+                if account.name != nil {
+                    Text(account.address).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder
+    private func statusRows(_ status: StorageContent.Status, content: StorageContent) -> some View {
+        LabeledContent("Status") {
+            HStack(spacing: 6) {
+                if let light = status.light {
+                    Circle().fill(light == .green ? Color.green : Color.orange).frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                }
+                Text(status.text).foregroundStyle(.secondary)
+            }
+        }
+        if status.needsSignIn {
+            Button("Sign In Again…") {
+                signIn = SignInRequest(address: model.storageStatus?.marfa?.server ?? "", purpose: .again)
+            }
+        }
+        ForEach(content.heldLines, id: \.self) { line in
+            Text(line).font(.callout).foregroundStyle(.secondary)
+        }
+        if let problem = content.problem {
+            Text(problem).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        }
     }
 
     @ViewBuilder
@@ -199,117 +427,19 @@ struct StorageSettingsView: View {
     }
 
     @ViewBuilder
-    private func signOutButtons(_ unsent: UnsentWrites) -> some View {
-        if unsent.writes.isEmpty {
-            Button("Sign Out") { Task { await model.signOutOfMarfa(confirming: unsent) } }
-        } else {
-            Button("Sign Out Without Sending", role: .destructive) { Task { await model.signOutOfMarfa(confirming: unsent) } }
+    private func signOutButtons(_ pending: PendingSignOut) -> some View {
+        if let copy = pending.prompt.copyTitle {
+            Button(copy) { Task { await model.signOutOfMarfa(pending, copying: true) } }
+        }
+        Button(pending.prompt.leaveTitle, role: pending.prompt.leaveIsDestructive ? .destructive : nil) {
+            Task { await model.signOutOfMarfa(pending, copying: false) }
         }
         Button("Cancel", role: .cancel) {}
-    }
-
-    private var storageSection: some View {
-        Section {
-            Picker("Keep memos", selection: modeChoice) {
-                Text("Inside Memos").tag(StorageStatus.Mode.inside)
-                Text("As Markdown files").tag(StorageStatus.Mode.markdown)
-                Text("In Marfa").tag(StorageStatus.Mode.marfa)
-            }
-            .disabled(unavailable)
-            if model.convertingStorage {
-                ProgressView("Converting and verifying memos…")
-            }
-            if let status = model.storageStatus, status.markdown {
-                folderRows(status.location)
-            }
-            if let place = model.storageStatus?.marfa {
-                marfaRows(place)
-            }
-            if mode != .marfa {
-                Button("Use Markdown Folder…") {
-                    Task { chosenFolder = await model.chooseMarkdownFolder() }
-                }
-                .disabled(unavailable)
-            }
-            if let error = model.storageError {
-                Text(error).foregroundStyle(.red).textSelection(.enabled)
-            }
-            if let notice = model.storageNotice {
-                Text(notice).foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("Memo Storage")
-        } footer: {
-            Text("Applies to the whole library. Changing storage converts and verifies all memos and keeps the previous storage for recovery.")
-        }
-    }
-
-    private var recoverySection: some View {
-        Section {
-            Button("Show Previous Storage") {
-                guard let recovery = model.storageStatus?.recovery else { return }
-                NSWorkspace.shared.activateFileViewerSelecting([recovery])
-            }
-            .disabled(model.storageStatus?.recovery == nil)
-            if model.storageStatus?.retiredMarfa != nil, mode != .marfa {
-                Button("Sign Out of Marfa…") {
-                    Task { signOutWrites = await model.retiredMarfaUnsent() }
-                }
-            }
-        } header: {
-            Text("Recovery")
-        } footer: {
-            Text("Available after a storage conversion. This is a recovery copy, not an automatic backup.")
-        }
-    }
-
-    @ViewBuilder
-    private func folderRows(_ location: URL) -> some View {
-        LabeledContent("Folder") {
-            Text(location.path).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
-        }
-        Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([location]) }
     }
 
     private static func folderMessage(_ chosen: ChosenFolder) -> String {
         let count = chosen.count == 1 ? "1 memo" : "\(chosen.count) memos"
         return "“\(chosen.folder.lastPathComponent)” holds \(count). Memos will use these files as they are, without converting anything. Your current memos stay where they are, as the previous storage."
-    }
-
-    private static func signOutMessage(_ unsent: UnsentWrites) -> String {
-        let count = unsent.writes.count
-        if count == 0 {
-            return "Memos will forget your Marfa sign-in and remove its copy of your Marfa memos from this Mac. Your memos in Marfa don't change."
-        }
-        let changes = count == 1 ? "1 change hasn't" : "\(count) changes haven't"
-        let them = count == 1 ? "it" : "them"
-        return "\(changes) reached Marfa. Your memos on this Mac already have the newest text of every memo, including any memo or change Marfa didn't accept, but Marfa won't get \(them) once you sign out."
-    }
-
-    @ViewBuilder
-    private func marfaRows(_ place: MarfaPlace) -> some View {
-        LabeledContent("Server") { Text(place.server).textSelection(.enabled).lineLimit(1).truncationMode(.middle) }
-        LabeledContent("Status") { Text(connectionText) }
-        LabeledContent("Changes Not Sent") { Text("\(model.marfaStatus?.unsent ?? 0)") }
-        ForEach(model.marfaStatus?.stuckLines ?? [], id: \.self) { line in
-            Text(line).foregroundStyle(.secondary)
-        }
-        if let problem = model.marfaStatus?.problem {
-            Text(problem).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-        if model.marfaStatus?.connection == .needsSignIn {
-            Button("Sign In Again…") { signingInAgain = true }
-        }
-    }
-
-    private var connectionText: String {
-        switch model.marfaStatus?.connection {
-        case .following?: "Up to date"
-        case .connecting?, nil: "Connecting…"
-        case .offline?: "Offline. Changes stay on this Mac until Marfa can be reached."
-        case .stopped?: "Not syncing. Memos will try again."
-        case .needsSignIn?: "Sign in to send your changes."
-        }
     }
 
     private func conversionMessage(to choice: StorageStatus.Mode) -> String {
@@ -320,164 +450,16 @@ struct StorageSettingsView: View {
             ? "All memos and images will be converted to files. Previous storage is kept for recovery."
             : "All memos and images will move into Memos. The Markdown folder is kept for recovery; edits there will no longer appear in Memos."
     }
-}
 
-/// Choosing where in Marfa the memos go, signing in, and moving them.
-private struct MarfaSetupView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var server = ""
-    @State private var tier = MarfaPlace.defaultTier
-    @State private var tags = MarfaPlace.defaultTags.joined(separator: ", ")
-    @State private var signedIn = false
-
-    private var serverURL: URL? {
-        guard let url = URL(string: server.trimmingCharacters(in: .whitespaces)), ["http", "https"].contains(url.scheme?.lowercased()),
-              url.host() != nil else { return nil }
-        return url
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Form {
-                Section {
-                    TextField("Server", text: $server, prompt: Text("https://marfa.example.com"))
-                        .textContentType(.URL)
-                } footer: {
-                    Text("The address of your Marfa.")
-                }
-                Section {
-                    Picker("Tier", selection: $tier) {
-                        Text("Library").tag(MarfaPlace.Tier.library)
-                        Text("Feed").tag(MarfaPlace.Tier.feed)
-                    }
-                    TextField("Tags for New Memos", text: $tags, prompt: Text("None"))
-                } footer: {
-                    Text("Every note in this tier is a memo, whichever app made it. New memos get these tags.")
-                }
-                if let serverURL {
-                    if signedIn {
-                        Section { Label("Signed in", systemImage: "checkmark.circle") }
-                    } else {
-                        MarfaSignInControls(server: serverURL) { signedIn = true }
-                    }
-                }
-                Section {
-                    Text("Notes already there appear in Memos too. A memo that came from Marfa takes your changes if only you changed it since. If Marfa changed it too, or Memos can't tell, Marfa's version stays and yours becomes a separate memo. Every other memo is added as new. Memos needs to reach Marfa to move your memos.")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .formStyle(.grouped)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Move Memos to Marfa") {
-                    guard let serverURL else { return }
-                    let (tier, tags) = (tier, MarfaPlace.tags(from: tags))
-                    dismiss()
-                    Task { await model.moveToMarfa(server: serverURL, tier: tier, tags: tags) }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(serverURL == nil || !signedIn)
-            }
-            .padding()
-        }
-        .frame(width: 460)
-        .onChange(of: server) { checkSignIn() }
-    }
-
-    private func checkSignIn() {
-        guard let serverURL else { signedIn = false; return }
-        do { signedIn = try MarfaAccount.isSignedIn(server: serverURL) }
-        catch {
-            signedIn = false
-            model.storageError = MarfaAccount.message(for: error)
+    #if DEBUG
+    /// Opens what a preview shows over the tab, so a screenshot can be taken of it.
+    private func apply(_ preview: StoragePreview) {
+        switch preview.dialog {
+        case .none: break
+        case .signIn: signIn = SignInRequest(address: "marfa.castell.example", purpose: .move)
+        case .move(let memos): move = PendingMove(server: URL(string: "https://marfa.castell.example")!, prompt: MovePrompt(memos: memos))
+        case .signOut(let prompt): signOut = PendingSignOut(prompt: prompt, writes: nil)
         }
     }
-}
-
-/// Signing in again after Marfa refused the sign-in the copy had.
-private struct MarfaSignInSheet: View {
-    let server: URL
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Form {
-                MarfaSignInControls(server: server) {
-                    dismiss()
-                    Task { await model.marfaSignedIn() }
-                }
-            }
-            .formStyle(.grouped)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding()
-        }
-        .frame(width: 420)
-    }
-}
-
-/// Sign in through the browser, or with a code entered on another device.
-private struct MarfaSignInControls: View {
-    let server: URL
-    let signedIn: () -> Void
-    @State private var deviceSignIn: DeviceSignIn?
-    @State private var working = false
-    @State private var error: String?
-
-    var body: some View {
-        Section {
-            if let deviceSignIn {
-                LabeledContent("Code") { Text(deviceSignIn.userCode).font(.title3.monospaced()).textSelection(.enabled) }
-                Link("Open \(deviceSignIn.verificationURL.host() ?? "Marfa") to Enter the Code",
-                     destination: deviceSignIn.verificationURLComplete ?? deviceSignIn.verificationURL)
-                ProgressView("Waiting for you to approve the sign-in…")
-            } else {
-                HStack {
-                    Button("Sign In with Browser…") { run { try await MarfaAccount.signIn(server: server) } }
-                    Button("Sign In with a Code…") {
-                        run {
-                            let sign = try await MarfaAccount.startDeviceSignIn(server: server)
-                            deviceSignIn = sign
-                            defer { deviceSignIn = nil }
-                            return try await sign.credential()
-                        }
-                    }
-                }
-                .disabled(working)
-            }
-            if let error {
-                Text(error).foregroundStyle(.red).textSelection(.enabled)
-            }
-        } header: {
-            Text("Sign In")
-        } footer: {
-            Text("Memos asks only to keep notes and their images.")
-        }
-    }
-
-    /// Checks the scopes of the credential the sign-in returned, not whatever the keychain holds.
-    private func run(_ body: @escaping @MainActor () async throws -> Credential) {
-        working = true
-        error = nil
-        Task { @MainActor in
-            defer { working = false }
-            do {
-                let credential = try await body()
-                guard MarfaAccount.isGranted(credential) else {
-                    self.error = "Marfa allowed Memos less than it needs to keep your memos. Sign in again and allow everything Memos asks for."
-                    return
-                }
-                signedIn()
-            } catch {
-                self.error = MarfaAccount.message(for: error)
-            }
-        }
-    }
+    #endif
 }

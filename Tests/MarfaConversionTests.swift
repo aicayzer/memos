@@ -742,8 +742,7 @@ final class OutcomeBox: Sendable {
         await model.open(older.id)
         #expect(model.current?.id == older.id)
 
-        await model.moveToMarfa(server: try #require(URL(string: "https://marfa.invalid")),
-                                tier: .library, tags: MarfaPlace.defaultTags)
+        await model.moveToMarfa(server: try #require(URL(string: "https://marfa.invalid")))
         #expect(model.storageError == nil)
         let moved = try #require(try await store.list(matching: nil).first { $0.markdown == older.markdown })
         let movedNewer = try #require(try await store.list(matching: nil).first { $0.markdown == newer.markdown })

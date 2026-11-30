@@ -1,0 +1,210 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import Memos
+
+/// What the Storage tab says in each state, decided from the store's state alone.
+@Suite struct StorageSettingsTests {
+    private static let place = MarfaPlace(server: "https://marfa.castell.example", tier: .library, tags: [], store: "")
+    private static let recovery = URL(fileURLWithPath: "/Previous Storage")
+
+    private static func storage(_ mode: StorageStatus.Mode, recovery: Bool = true, place: MarfaPlace = place,
+                                retired: MarfaPlace? = nil) -> StorageStatus {
+        StorageStatus(mode: mode, location: URL(fileURLWithPath: mode == .markdown ? "/Memos" : "/Library"),
+                      recovery: recovery ? Self.recovery : nil, marfa: mode == .marfa ? place : nil, retiredMarfa: retired)
+    }
+
+    private static func content(_ marfa: MarfaStatus?, name: String? = "Mira Castell", place: MarfaPlace = place,
+                                move: MarfaMoveProgress? = nil) -> StorageContent {
+        StorageContent(status: storage(.marfa, place: place), marfa: marfa, ownerName: name, move: move, converting: move != nil)
+    }
+
+    // MARK: Not in Marfa
+
+    @Test func insideMemosShowsOnlyTheChoiceAndAnUnavailableRecovery() {
+        let content = StorageContent(status: Self.storage(.inside, recovery: false), marfa: nil, ownerName: nil, move: nil, converting: false)
+        #expect(content.choice == .inside)
+        #expect(content.account == nil && content.status == nil && content.place == nil && content.folder == nil)
+        #expect(content.storageFooter == "Applies to the whole library.")
+        #expect(!content.recoveryAvailable)
+        #expect(content.recoveryFooter == "Available after you change storage.")
+        #expect(content.choosable)
+    }
+
+    @Test func markdownFilesShowTheFolder() {
+        let content = StorageContent(status: Self.storage(.markdown), marfa: nil, ownerName: nil, move: nil, converting: false)
+        #expect(content.choice == .markdown)
+        #expect(content.folder == "Memos")
+        #expect(content.storageFooter == "Applies to the whole library.")
+        #expect(content.recoveryAvailable)
+        #expect(content.recoveryFooter == "A copy of your memos from before the last change.")
+    }
+
+    @Test func theChoiceIsHeldWhileStorageIsUnknownOrChanging() {
+        #expect(!StorageContent(status: nil, marfa: nil, ownerName: nil, move: nil, converting: false).choosable)
+        #expect(!StorageContent(status: Self.storage(.inside), marfa: nil, ownerName: nil, move: nil, converting: true).choosable)
+    }
+
+    // MARK: In Marfa
+
+    @Test func upToDateShowsTheAccountAndWhereMemosAreKept() throws {
+        let content = Self.content(MarfaStatus(connection: .following, unsent: 0))
+        #expect(content.choice == .marfa)
+        #expect(content.account == StorageContent.Account(name: "Mira Castell", address: "marfa.castell.example"))
+        #expect(content.status == StorageContent.Status(text: "Up to date", light: .green))
+        #expect(content.storageFooter == "Memos keeps a copy on this Mac, so it works offline.")
+        #expect(content.heldLines.isEmpty)
+        let place = try #require(content.place)
+        #expect(place == StorageContent.Place(place: "Library", saveAs: "Note", tags: "None",
+                                              footer: "Memos shows every note in your library, from any app."))
+    }
+
+    @Test func theAccountShowsOnlyTheAddressWithoutAName() {
+        let content = Self.content(MarfaStatus(connection: .following, unsent: 0), name: nil)
+        #expect(content.account == StorageContent.Account(name: nil, address: "marfa.castell.example"))
+    }
+
+    @Test func theAddressKeepsAPortAndDropsTheScheme() {
+        let place = MarfaPlace(server: "http://localhost:8080", tier: .feed, tags: ["inbox", "memo"], store: "")
+        let content = Self.content(MarfaStatus(connection: .following, unsent: 0), place: place)
+        #expect(content.account?.address == "localhost:8080")
+        #expect(content.place?.place == "Feed")
+        #expect(content.place?.tags == "inbox, memo")
+        #expect(content.place?.footer == "Memos shows every note in your feed, from any app.")
+    }
+
+    @Test func offlineCountsTheChangesToSend() {
+        let content = Self.content(MarfaStatus(connection: .offline, unsent: 3))
+        #expect(content.status == StorageContent.Status(text: "Offline, 3 changes to send", light: .orange))
+        #expect(content.storageFooter == "Your changes are safe on this Mac and send when Marfa answers.")
+        #expect(Self.content(MarfaStatus(connection: .offline, unsent: 1)).status?.text == "Offline, 1 change to send")
+    }
+
+    @Test func offlineWithNothingToSendSaysOnlyOffline() {
+        let content = Self.content(MarfaStatus(connection: .offline, unsent: 0))
+        #expect(content.status == StorageContent.Status(text: "Offline", light: .orange))
+        #expect(content.storageFooter == "Memos keeps a copy on this Mac, so it works offline.")
+    }
+
+    @Test func changesGoingToMarfaShowAsSending() {
+        #expect(Self.content(MarfaStatus(connection: .following, unsent: 2)).status == StorageContent.Status(text: "Sending 2 changes…"))
+        #expect(Self.content(MarfaStatus(connection: .following, unsent: 1)).status?.text == "Sending 1 change…")
+        #expect(Self.content(MarfaStatus(connection: .connecting, unsent: 0)).status?.text == "Connecting…")
+        #expect(Self.content(nil).status?.text == "Connecting…")
+    }
+
+    @Test func eachReasonAChangeIsHeldGetsOneQuietLine() {
+        let refused = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.refused: 1]))
+        #expect(refused.heldLines == ["1 change can't be sent: Marfa didn't accept it."])
+        let held = Self.content(MarfaStatus(connection: .following, unsent: 2, stuck: [.heldBack: 2]))
+        #expect(held.heldLines == ["2 changes can't be sent: Marfa is holding them back."])
+        let waiting = Self.content(MarfaStatus(connection: .following, unsent: 1, stuck: [.signIn: 1]))
+        #expect(waiting.heldLines == ["1 change waits for you to sign in again."])
+        let all = Self.content(MarfaStatus(connection: .following, unsent: 4, stuck: [.refused: 2, .heldBack: 1, .signIn: 1]))
+        #expect(all.heldLines.count == 3)
+    }
+
+    @Test func heldChangesAreNotCountedAsWaitingToSend() {
+        // Two of the four queued changes are held, so only two wait for Marfa.
+        let status = MarfaStatus(connection: .offline, unsent: 4, stuck: [.heldBack: 1, .signIn: 1])
+        #expect(Self.content(status).status?.text == "Offline, 2 changes to send")
+        #expect(Self.content(MarfaStatus(connection: .following, unsent: 1, stuck: [.heldBack: 1])).status?.text == "Up to date")
+    }
+
+    @Test func aRefusedSignInAsksToSignInAgain() {
+        let content = Self.content(MarfaStatus(connection: .needsSignIn, unsent: 1, stuck: [.signIn: 1]))
+        #expect(content.status == StorageContent.Status(text: "Sign in to send your changes.", light: .orange, needsSignIn: true))
+    }
+
+    @Test func aProblemTheCopyReportsIsShown() {
+        let content = Self.content(MarfaStatus(connection: .offline, unsent: 0, problem: "Memos couldn't read your sign-in."))
+        #expect(content.problem == "Memos couldn't read your sign-in.")
+    }
+
+    @Test func aLibraryMovedOutOfMarfaKeepsTheAccountToSignOutOf() {
+        let content = StorageContent(status: Self.storage(.inside, retired: Self.place), marfa: nil, ownerName: "Mira Castell",
+                                     move: nil, converting: false)
+        #expect(content.account == StorageContent.Account(name: "Mira Castell", address: "marfa.castell.example"))
+        #expect(content.status == nil && content.place == nil)
+    }
+
+    // MARK: Moving
+
+    @Test func movingShowsHowManyMemosAreIn() throws {
+        let move = MarfaMoveProgress(done: 120, total: 342)
+        let content = Self.content(nil, move: move)
+        #expect(content.moving == move)
+        #expect(move.words == "120 of 342")
+        #expect(abs(move.fraction - 120.0 / 342.0) < 0.0001)
+        #expect(content.choice == .marfa)
+        #expect(!content.choosable)
+        #expect(content.storageFooter == "Each memo is checked after it arrives.")
+        #expect(content.status == nil && content.place == nil)
+    }
+
+    @Test func movingFromOutsideMarfaShowsInMarfaAlready() {
+        let content = StorageContent(status: Self.storage(.inside), marfa: nil, ownerName: nil,
+                                     move: MarfaMoveProgress(done: 0, total: 5), converting: true)
+        #expect(content.choice == .marfa)
+        #expect(MarfaMoveProgress(done: 0, total: 0).fraction == 0)
+    }
+
+    @Test func theMoveAlertSaysHowManyMemosGo() {
+        let many = MovePrompt(memos: 342)
+        #expect(many.title == "Move your memos to Marfa?")
+        #expect(many.message == "All 342 memos go to your Marfa library. Notes already there appear in Memos too. Your current storage is kept for recovery.")
+        #expect(many.move == "Move to Marfa")
+        #expect(MovePrompt(memos: 1).message.hasPrefix("Your memo goes to your Marfa library."))
+        #expect(MovePrompt(memos: 0).message.hasPrefix("Memos has none to move."))
+    }
+
+    @Test func movingReportsEachMemoThatIsBrought() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "storage-progress-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let memos = (0..<3).map { Memo(id: UUID(), markdown: "Memo \($0)\n", favorite: false, createdAt: Date(timeIntervalSince1970: 1_790_000_000 + Double($0)),
+                                       updatedAt: Date(timeIntervalSince1970: 1_790_000_000 + Double($0))) }
+        try MemoFile.encode(memos).write(to: root.appending(path: "store.json"))
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in })
+        let seen = Mutex<[[Int]]>([])
+        let move = try await store.convertToMarfa(server: "https://marfa.invalid") { done, total in
+            seen.withLock { $0.append([done, total]) }
+        }
+        #expect(seen.withLock { $0 } == [[0, 3], [1, 3], [2, 3], [3, 3]])
+        #expect(move.status.mode == .marfa)
+    }
+
+    // MARK: Signing out
+
+    @Test func signingOutWithNothingUnsentOffersACopy() {
+        let prompt = SignOutPrompt(memos: 342, unsent: 0, copies: true)
+        #expect(prompt.title == "Sign out of Marfa?")
+        #expect(prompt.message == "Memos can copy your 342 memos into Memos first, so you can keep writing here. Your notes in Marfa don't change.")
+        #expect(prompt.copyTitle == "Copy and Sign Out")
+        #expect(prompt.leaveTitle == "Sign Out Without Copying")
+        #expect(!prompt.leaveIsDestructive)
+    }
+
+    @Test func signingOutWithUnsentChangesSaysHowManyAndDeletesThem() {
+        let prompt = SignOutPrompt(memos: 342, unsent: 3, copies: true)
+        #expect(prompt.message.hasPrefix("3 changes haven't reached Marfa, and Marfa won't get them once you sign out."))
+        #expect(prompt.message.contains("Signing out without copying deletes the changes"))
+        #expect(prompt.copyTitle == "Copy and Sign Out")
+        #expect(prompt.leaveTitle == "Sign Out and Delete Changes")
+        #expect(prompt.leaveIsDestructive)
+        let one = SignOutPrompt(memos: 1, unsent: 1, copies: true)
+        #expect(one.message.hasPrefix("1 change hasn't reached Marfa, and Marfa won't get it once you sign out."))
+        #expect(one.message.contains("copy your memo into Memos"))
+    }
+
+    @Test func signingOutAfterTheMemosAreCopiedOffersNoCopy() {
+        let clean = SignOutPrompt(memos: 0, unsent: 0, copies: false)
+        #expect(clean.copyTitle == nil)
+        #expect(clean.leaveTitle == "Sign Out")
+        #expect(clean.message == "Your memos are already on this Mac. Your notes in Marfa don't change.")
+        let unsent = SignOutPrompt(memos: 0, unsent: 2, copies: false)
+        #expect(unsent.copyTitle == nil)
+        #expect(unsent.leaveIsDestructive)
+        #expect(unsent.message.contains("2 changes haven't reached Marfa"))
+    }
+}
