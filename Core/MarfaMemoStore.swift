@@ -80,15 +80,21 @@ struct MarfaStatus: Equatable, Sendable {
     /// How many queued changes can't go to Marfa, by why.
     var stuck: [Stuck: Int] = [:]
 
-    /// A sentence for each reason changes can't be sent.
+    /// A sentence for each reason changes can't be sent, saying where the text is or what to do.
     var stuckLines: [String] {
         Stuck.allCases.compactMap { reason in
             guard let count = stuck[reason], count > 0 else { return nil }
             let one = count == 1
+            let changes = one ? "1 change" : "\(count) changes"
             return switch reason {
-            case .refused: "\(count) \(one ? "change" : "changes") can't be sent: Marfa didn't accept \(one ? "it" : "them")."
-            case .heldBack: "\(count) \(one ? "change" : "changes") can't be sent: Marfa is holding \(one ? "it" : "them") back."
-            case .signIn: "\(count) \(one ? "change waits" : "changes wait") for you to sign in again."
+            // A refused edit is kept as a new memo and let go of at once, so what stays counted is a memo Marfa
+            // refused to create.
+            case .refused: one
+                ? "Marfa didn't accept 1 change. Its memo stays on this Mac, marked as not sent, and is sent again when you change it."
+                : "Marfa didn't accept \(changes). Their memos stay on this Mac, marked as not sent, and are sent again when you change them."
+            // Memos never releases a held write. A held edit becomes a memo of its own; a held new memo stays as it is.
+            case .heldBack: "\(changes) couldn't be sent to Marfa. Memos keeps \(one ? "its" : "their") text on this Mac."
+            case .signIn: one ? "1 change is waiting. Sign in again to send it." : "\(changes) are waiting. Sign in again to send them."
             }
         }
     }

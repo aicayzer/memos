@@ -146,7 +146,7 @@ struct SignOutPrompt: Equatable {
         var lines: [String] = []
         if copies {
             let count = memos == 1 ? "your memo" : "your \(memos) memos"
-            lines.append("Memos can copy \(count) into Memos first, so you can keep writing here.")
+            lines.append("Memos can keep a copy of \(count) on this Mac, so you can keep writing.")
         } else {
             lines.append("Your memos are already on this Mac.")
         }

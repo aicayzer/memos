@@ -672,11 +672,11 @@ final class Flag: Sendable {
     /// A change that stays in the queue because Marfa refused it, holds it back for a reason only a release clears, or
     /// waits for the person to sign in again is counted by why, with the changes waiting behind it, and said in words.
     @Test(.timeLimit(.minutes(1)), arguments: [
-        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["2 changes can't be sent: Marfa didn't accept them."]),
-        (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes can't be sent: Marfa is holding them back."]),
+        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."]),
+        (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."]),
         // The edit behind a dead create is refused unsent, and kept as a memo of its own.
-        (.dead, [.heldBack: 1], ["1 change can't be sent: Marfa is holding it back."]),
-        (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes wait for you to sign in again."]),
+        (.dead, [.heldBack: 1], ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."]),
+        (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes are waiting. Sign in again to send them."]),
         (.blocked(reason: .keySpent), [:], []),
     ])
     func changesThatCantBeSentAreCountedByWhy(create: Verdict, stuck: [MarfaStatus.Stuck: Int], lines: [String]) async throws {
@@ -702,14 +702,14 @@ final class Flag: Sendable {
             MarfaStatus(connection: .following, unsent: 0, problem: nil, stuck: stuck).stuckLines
         }
         #expect(lines([:]).isEmpty)
-        #expect(lines([.refused: 1]) == ["1 change can't be sent: Marfa didn't accept it."])
-        #expect(lines([.refused: 2]) == ["2 changes can't be sent: Marfa didn't accept them."])
-        #expect(lines([.heldBack: 1]) == ["1 change can't be sent: Marfa is holding it back."])
-        #expect(lines([.heldBack: 3]) == ["3 changes can't be sent: Marfa is holding them back."])
-        #expect(lines([.signIn: 1]) == ["1 change waits for you to sign in again."])
-        #expect(lines([.signIn: 2]) == ["2 changes wait for you to sign in again."])
+        #expect(lines([.refused: 1]) == ["Marfa didn't accept 1 change. Its memo stays on this Mac, marked as not sent, and is sent again when you change it."])
+        #expect(lines([.refused: 2]) == ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."])
+        #expect(lines([.heldBack: 1]) == ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."])
+        #expect(lines([.heldBack: 3]) == ["3 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."])
+        #expect(lines([.signIn: 1]) == ["1 change is waiting. Sign in again to send it."])
+        #expect(lines([.signIn: 2]) == ["2 changes are waiting. Sign in again to send them."])
         #expect(lines([.signIn: 1, .refused: 2, .heldBack: 0])
-            == ["2 changes can't be sent: Marfa didn't accept them.", "1 change waits for you to sign in again."])
+            == ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them.", "1 change is waiting. Sign in again to send it."])
     }
 
     private static func body(of write: QueuedWrite) -> String? { write.body["properties"]?.object?["body"]?.string }

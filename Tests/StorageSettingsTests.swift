@@ -95,11 +95,11 @@ import Testing
 
     @Test func eachReasonAChangeIsHeldGetsOneQuietLine() {
         let refused = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.refused: 1]))
-        #expect(refused.heldLines == ["1 change can't be sent: Marfa didn't accept it."])
+        #expect(refused.heldLines == ["Marfa didn't accept 1 change. Its memo stays on this Mac, marked as not sent, and is sent again when you change it."])
         let held = Self.content(MarfaStatus(connection: .following, unsent: 2, stuck: [.heldBack: 2]))
-        #expect(held.heldLines == ["2 changes can't be sent: Marfa is holding them back."])
+        #expect(held.heldLines == ["2 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."])
         let waiting = Self.content(MarfaStatus(connection: .following, unsent: 1, stuck: [.signIn: 1]))
-        #expect(waiting.heldLines == ["1 change waits for you to sign in again."])
+        #expect(waiting.heldLines == ["1 change is waiting. Sign in again to send it."])
         let all = Self.content(MarfaStatus(connection: .following, unsent: 4, stuck: [.refused: 2, .heldBack: 1, .signIn: 1]))
         #expect(all.heldLines.count == 3)
     }
@@ -190,7 +190,7 @@ import Testing
     @Test func signingOutWithNothingUnsentOffersACopy() {
         let prompt = SignOutPrompt(memos: 342, unsent: 0, copies: true)
         #expect(prompt.title == "Sign out of Marfa?")
-        #expect(prompt.message == "Memos can copy your 342 memos into Memos first, so you can keep writing here. Your notes in Marfa don't change.")
+        #expect(prompt.message == "Memos can keep a copy of your 342 memos on this Mac, so you can keep writing. Your notes in Marfa don't change.")
         #expect(prompt.copyTitle == "Copy and Sign Out")
         #expect(prompt.leaveTitle == "Sign Out Without Copying")
         #expect(!prompt.leaveIsDestructive)
@@ -198,12 +198,12 @@ import Testing
 
     @Test func signingOutWithUnsentChangesAddsHowManyAndThatLeavingDeletesThem() {
         let prompt = SignOutPrompt(memos: 342, unsent: 3, copies: true)
-        #expect(prompt.message == "Memos can copy your 342 memos into Memos first, so you can keep writing here. 3 changes haven't reached Marfa, and Sign Out Without Copying deletes them. Your notes in Marfa don't change.")
+        #expect(prompt.message == "Memos can keep a copy of your 342 memos on this Mac, so you can keep writing. 3 changes haven't reached Marfa, and Sign Out Without Copying deletes them. Your notes in Marfa don't change.")
         #expect(prompt.copyTitle == "Copy and Sign Out")
         #expect(prompt.leaveTitle == "Sign Out Without Copying")
         #expect(prompt.leaveIsDestructive)
         let one = SignOutPrompt(memos: 1, unsent: 1, copies: true)
-        #expect(one.message == "Memos can copy your memo into Memos first, so you can keep writing here. 1 change hasn't reached Marfa, and Sign Out Without Copying deletes it. Your notes in Marfa don't change.")
+        #expect(one.message == "Memos can keep a copy of your memo on this Mac, so you can keep writing. 1 change hasn't reached Marfa, and Sign Out Without Copying deletes it. Your notes in Marfa don't change.")
     }
 
     @Test func signingOutAfterTheMemosAreCopiedOffersNoCopy() {
