@@ -58,19 +58,17 @@ Pull requests run `.github/workflows/ci.yml` on GitHub-hosted workers; a public 
 | --- | --- | --- |
 | `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff. A change to only prose, `design/`, `marfa/`, `.codex/` or `.gitignore` runs no lane below. |
 | `Editor` | Linux | Format, typecheck, tests and build of `editor/` |
-| `App` | macOS | Generated project is current, build, `Full` plan, Release build. Starts when `Editor` passes. |
-| `UI` | macOS | `UI` plan. Starts when `Editor` passes. |
+| `Build Debug tests` | macOS | Checks the generated project and builds the `Full` and `UI` plans in one build directory. Starts when `Editor` passes. |
+| `App` | macOS | Runs the built `Full` plan and builds the Release app. Starts when `Build Debug tests` passes. |
+| `UI` | macOS | Runs the built `UI` plan in its own hosted session. Starts when `Build Debug tests` passes. |
 | `CI result` | Linux | The one required check. It passes when every lane succeeded or was skipped by scope. |
 
-A new push cancels the running checks of its pull request. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. Logs and result bundles upload only on failure and expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
+A new push cancels the running checks of its pull request. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. The Debug build archive supplies both test jobs. Logs and result bundles upload only on failure. Artifacts expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
 
 CI never retries a test: a test that fails fails the run. A flaky test gets an issue and a fix at its cause, such as a wait for a readiness signal, never a retry or a longer timeout.
 
 ### Run times
 
-Measured over pull request runs from 31 October to 29 November 2026:
-
-- A pull request that changes only prose runs `Changes` and the roll-up in under 20 seconds.
-- Otherwise `Editor` takes under 30 seconds, `App` about 5 minutes (90th percentile 7) and `UI` about 8.5 minutes (90th percentile 9.7), and the two macOS lanes run in parallel once `Editor` has passed.
-- Since the app depends on marfa-swift (29 November 2026), compiling the package adds about 10 minutes to each build: `App` builds twice, for testing and for Release, so it takes about 30 minutes, and `UI` about 13.
+- In runs from 31 October to 29 November 2026, prose changes took under 20 seconds and `Editor` under 30 seconds.
+- On 30 November 2026, after the app added marfa-swift, the original `UI` job took 17 to 20 minutes across the Debug build and UI tests. The test jobs now share the Debug products, with compilation and UI execution on separate runners.
 - The global shortcut test still waits about 10 seconds for each key it sends to another app while Memos takes the key: XCTest waits for the targeted app to become idle, and no setting removes the wait. Keep such keys to a minimum in new tests.
