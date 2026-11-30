@@ -45,7 +45,8 @@ enum TextRule {
         case held
     }
 
-    /// A create normally sends the memo's newest text. A reconstruction sends the last confirmed body instead.
+    /// A create normally sends the memo's newest text. A reconstruction, a create or an edit putting back what a
+    /// restored server lost, sends the last confirmed body instead, so no text is typed over it.
     struct Queued: Equatable, Sendable {
         var text: String
         var answer: Answer
@@ -76,6 +77,9 @@ enum TextRule {
     /// all.
     static func unsent(_ queued: [Queued]) -> Unsent {
         let creation = queued.lastIndex(where: \.creates)
+        if let putBack = queued.lastIndex(where: { $0.reconstructs && !$0.creates }), putBack > (creation ?? -1) {
+            return unsent(queued[(creation ?? queued.startIndex)...], puttingBackAt: putBack)
+        }
         let reconstruction = creation.flatMap { queued[$0].reconstructs ? queued[$0] : nil }
         let earlier = queued[..<(creation ?? queued.startIndex)]
         let replaced = earlier.lastIndex { $0.creates && !$0.reconstructs } ?? earlier.startIndex
@@ -99,6 +103,34 @@ enum TextRule {
         }
         return Unsent(newest: newest, lost: lost,
                       beforeReconstruction: beforeReconstruction, reconstructing: reconstructing)
+    }
+
+    /// The core queues a put-back edit after the texts already waiting and shows it over them, so nothing queued
+    /// after it was typed over them. The newest of them is kept apart even once there took it, because the put-back
+    /// replaces it there when it lands.
+    private static func unsent(_ open: ArraySlice<Queued>, puttingBackAt putBack: Int) -> Unsent {
+        let before = lostAndNewest(Array(open[..<putBack]))
+        let after = lostAndNewest(Array(open[putBack...]))
+        var lost = before.lost
+        for text in after.lost {
+            if let duplicate = lost.firstIndex(where: { $0.text == text.text }) { lost[duplicate] = text }
+            else { lost.append(text) }
+        }
+        let hidden = open[..<putBack].last { !$0.creates }
+        let beforeReconstruction = hidden.map { lost.contains($0) ? [] : [$0] } ?? []
+        return Unsent(newest: after.newest, lost: lost, beforeReconstruction: beforeReconstruction,
+                      reconstructing: open[putBack].answer != .taken)
+    }
+
+    private static func lostAndNewest(_ open: [Queued]) -> (lost: [Queued], newest: Queued?) {
+        var lost: [Queued] = []
+        for (index, text) in open.enumerated()
+        where !text.creates && !text.reconstructs && (text.answer == .refused || text.answer == .held) {
+            if open[(index + 1)...].contains(where: { Self.typed($0, over: text) }) { continue }
+            if let duplicate = lost.firstIndex(where: { $0.text == text.text }) { lost[duplicate] = text }
+            else { lost.append(text) }
+        }
+        return (lost, open.last.flatMap { $0.answer == .taken ? nil : $0 })
     }
 
     /// Whether here still showed `earlier`'s text when `later` was queued, or a text typed over it. Here shows a

@@ -66,6 +66,85 @@ import Testing
         #expect(try result().lost.isEmpty)
     }
 
+    // The shapes the 0.0.120 core gives when a restored server lost an accepted edit and another edit still waits:
+    // the put-back replaces the properties, is numbered after the waiting edit and shows over it. Released and
+    // drained, the put-back lands and the waiting edit is blocked on a version the server no longer holds.
+    @Test func aPutBackEditDoesNotReplaceTheEditWaitingBeforeIt() throws {
+        var pending = QueuedWrite(id: "pending", kind: .updateItem, itemId: "note", idempotencyKey: "pending",
+                                  body: ["properties": .object(["body": .string("Independent pending")]), "version": .integer(2)],
+                                  seq: 2, queuedAt: MarfaFixture.changed)
+        var putBack = QueuedWrite(id: "put-back", kind: .updateItem, itemId: "note", idempotencyKey: "put-back",
+                                  body: ["properties": .object(["title": .string("Confirmed"), "body": .string("Confirmed")]),
+                                         "version": .integer(1), "properties_mode": .string("replace")],
+                                  seq: 3, queuedAt: MarfaFixture.changed)
+        putBack.follows = pending.id
+        var later: QueuedWrite?
+        func result() throws -> TextRule.Unsent {
+            TextRule.unsent(try #require(MarfaMemoStore.texts(in: [pending, putBack] + (later.map { [$0] } ?? [])).first).texts)
+        }
+        putBack.verdict = .blocked(reason: .serverRestored)
+        putBack.answeredAfterSeq = 3
+        #expect(try result().beforeReconstruction.map(\.text) == ["Independent pending"])
+        #expect(try result().lost.isEmpty)
+        #expect(try result().newest?.text == "Confirmed")
+        #expect(try result().reconstructing)
+        putBack.verdict = nil
+        putBack.answeredAfterSeq = nil
+        #expect(try result().beforeReconstruction.map(\.text) == ["Independent pending"])
+        #expect(try result().newest?.text == "Confirmed")
+        later = QueuedWrite(id: "later", kind: .updateItem, itemId: "note", idempotencyKey: "later",
+                            body: ["properties": .object(["body": .string("Later edit")]), "version": .integer(2)],
+                            seq: 4, queuedAt: MarfaFixture.changed)
+        #expect(try result().beforeReconstruction.map(\.text) == ["Independent pending"])
+        #expect(try result().newest?.text == "Later edit")
+        later = nil
+        pending.verdict = .blocked(reason: .ancestorUnavailable)
+        pending.answeredAfterSeq = 3
+        putBack.verdict = .accepted
+        putBack.answeredAfterSeq = 3
+        #expect(try result().lost.map(\.text) == ["Independent pending"])
+        #expect(try result().newest == nil)
+        #expect(try !result().reconstructing)
+    }
+
+    // The input is a working copy the 0.0.120 server and command line leave after a restore lost an accepted edit
+    // while another edit waited: the restored-server device suite, with that edit queued before the restore and the
+    // SQLite store exported after the hydration that queued the put-back.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOS_RESTORED_UPDATE_COPY"] != nil),
+          arguments: ["held", "released", "edited"])
+    func movingAReconstructedUpdateCopiesTheIndependentDraft(phase: String) async throws {
+        let source = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MEMOS_RESTORED_UPDATE_COPY"]))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, open: { place, _, cache in
+            let url = URL(fileURLWithPath: place.store)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: source, to: url)
+                let copy = try await WorkingCopy.open(store: url, server: nil)
+                let queue = try await copy.queue.all()
+                let restore = try #require(queue.first { $0.verdict == .blocked(reason: .serverRestored) })
+                let draft = try #require(queue.first { $0.id == restore.follows })
+                try #require(restore.kind == .updateItem && draft.kind == .updateItem && draft.verdict == nil)
+                if phase != "held" {
+                    try #require(try await copy.queue.release(restore.id, ifBlockedFor: .serverRestored))
+                }
+                if phase == "edited" {
+                    let id = try #require(restore.itemId)
+                    let row = try #require(try await copy.items.get(id))
+                    try #require(row.properties["body"]?.string == "confirmed")
+                    _ = try await copy.items.updateAsRead(id, Edit(properties: ["body": .string("later edit")], baseVersion: row.version))
+                }
+                await copy.close()
+            }
+            return try await MarfaMemoStore.open(place: place, server: nil, cache: cache)
+        })
+        _ = try await library.convertToMarfa(server: MarfaFixture.place().server)
+        _ = try await library.convert(toMarkdown: false)
+        let bodies = try await library.list(matching: nil).map(\.markdown).sorted()
+        #expect(bodies == ["independent pending", phase == "edited" ? "later edit" : "confirmed"].sorted())
+    }
+
     @Test func theQueueSaysWhichTextsThereDoesntHold() {
         typealias Q = TextRule.Queued
         func create(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer, creates: true, seq: 1) }

@@ -896,8 +896,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         for write in writes.sorted(by: { $0.seq < $1.seq }) where write.kind == .createItem || write.kind == .updateItem {
             guard let item = write.itemId, let body = body(of: write) else { continue }
             let reconstructs: Bool
-            if case .blocked(.serverRestored, _)? = write.verdict { reconstructs = write.kind == .createItem }
-            else { reconstructs = write.kind == .createItem && earlierDependencies.contains(write.id) }
+            if write.kind == .updateItem {
+                // Memos never replaces a memo's properties, so such an edit is the core putting back a restored row.
+                reconstructs = write.body["properties_mode"]?.string == "replace"
+            } else if case .blocked(.serverRestored, _)? = write.verdict { reconstructs = true }
+            else { reconstructs = earlierDependencies.contains(write.id) }
             earlierDependencies.formUnion(write.dependsOn)
             let text = TextRule.Queued(text: body, answer: answer(write.verdict), creates: write.kind == .createItem,
                                        reconstructs: reconstructs,
