@@ -60,6 +60,83 @@ final class Flag: Sendable {
 }
 
 @Suite struct MarfaMemoStoreTests {
+    // Use a copy exported after hydration in Marfa's server-restored-live test for a refused edit.
+    // Its synthetic core.note carries distinct Markdown bodies in the edit and its reconstruction.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOS_RESTORED_COPY"] != nil))
+    func movingARestoredCopyKeepsBothTheConfirmedBodyAndItsHiddenEdit() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["MEMOS_RESTORED_COPY"])
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, open: { place, _, cache in
+            let url = URL(fileURLWithPath: place.store)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: url)
+            }
+            return try await MarfaMemoStore.open(place: place, server: nil, cache: cache)
+        })
+        _ = try await library.convertToMarfa(server: MarfaFixture.place().server)
+        let store = try #require(try await library.marfaStore())
+        let writes = try await store.copy.queue.all()
+        let create = try #require(writes.first { $0.kind == .createItem })
+        let edit = try #require(writes.first { $0.kind == .updateItem && $0.dependsOn.contains(create.id) })
+        let original = try #require(Self.body(of: create))
+        let draft = try #require(Self.body(of: edit))
+        try #require(edit.seq < create.seq && original != draft)
+        _ = try await library.convert(toMarkdown: false)
+        let moved = try await library.list(matching: nil)
+        #expect(moved.map(\.markdown).sorted() == [original, draft].sorted())
+    }
+
+    @Test func concurrentEditsFromOneReadKeepEveryDraftAfterRefusal() async throws {
+        let base = "Text from Marfa"
+        let note = MarfaFixture.item(base)
+        let id = try #require(UUID(uuidString: note.id))
+        let (store, fake, cache) = try await MarfaFixture.store(items: [note])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        await store.holdDrains(true)
+        fake.verdict = { $0.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        let drafts = (1...16).map { "Independent draft \($0)" }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for draft in drafts {
+                group.addTask {
+                    do {
+                        _ = try await store.update(id, markdown: draft, expecting: base)
+                    } catch StorageError.conflict {
+                        _ = try await store.create(markdown: draft)
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        _ = try await fake.copy.queue.drain()
+        await store.freeze()
+        #expect(try await Set(store.allMemos().map(\.markdown)) == Set(drafts + [base]))
+        #expect(try await store.textLeftBehind() == nil)
+        await store.close()
+    }
+
+    @Test func simultaneousAppendsKeepEveryParagraphAfterRefusal() async throws {
+        let note = MarfaFixture.item("Original")
+        let id = try #require(UUID(uuidString: note.id))
+        let (store, fake, cache) = try await MarfaFixture.store(items: [note])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        await store.holdDrains(true)
+        fake.verdict = { $0.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
+        let paragraphs = (1...16).map { "Paragraph \($0)." }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for paragraph in paragraphs {
+                group.addTask { _ = try await MemoIntents.append(paragraph, to: id, in: store) }
+            }
+            try await group.waitForAll()
+        }
+        _ = try await fake.copy.queue.drain()
+        await store.freeze()
+        let saved = try await store.allMemos().flatMap { $0.markdown.components(separatedBy: .newlines) }
+        #expect(Set(paragraphs + ["Original"]).isSubset(of: Set(saved)))
+        await store.close()
+    }
+
     @Test func writesQueueOfflineAndSendWhenMarfaReturns() async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
         defer { try? FileManager.default.removeItem(at: cache) }

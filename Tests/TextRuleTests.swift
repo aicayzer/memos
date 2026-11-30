@@ -23,6 +23,49 @@ import Testing
         }
     }
 
+    @Test func reconstructingAMemoDoesNotReplaceEarlierDrafts() {
+        let prior: [TextRule.Queued] = [
+            .init(text: "Refused", answer: .refused, seq: 1, answeredAfterSeq: 1),
+            .init(text: "Held", answer: .held, seq: 2),
+            .init(text: "Waiting", answer: .unanswered, seq: 3),
+        ]
+        let restored = TextRule.Queued(text: "Confirmed", answer: .held, creates: true, reconstructs: true, seq: 4)
+        for tail: [TextRule.Queued] in [[], [.init(text: "Typed after restore", answer: .unanswered, seq: 5)]] {
+            let result = TextRule.unsent(prior + [restored] + tail)
+            #expect(result.beforeReconstruction == prior)
+            #expect(result.newest?.text == (tail.last?.text ?? "Confirmed"))
+        }
+    }
+
+    // The live device restore orders the edit before the create that puts its last confirmed body back.
+    @Test func restoredQueueKeepsItsMeaningAsEachWriteIsReleasedAndSent() throws {
+        func write(_ id: String, _ kind: WriteKind, _ body: String, _ seq: Int64) -> QueuedWrite {
+            QueuedWrite(id: id, kind: kind, itemId: "note", idempotencyKey: id,
+                        body: ["properties": .object(["body": .string(body)])], seq: seq, queuedAt: MarfaFixture.changed)
+        }
+        var edit = write("edit", .updateItem, "Typed after the restore", 2)
+        var create = write("create", .createItem, "Last confirmed", 3)
+        edit.dependsOn = [create.id]
+        func result() throws -> TextRule.Unsent {
+            TextRule.unsent(try #require(MarfaMemoStore.texts(in: [edit, create]).first).texts)
+        }
+        edit.verdict = .blocked(reason: .serverRestored)
+        create.verdict = .blocked(reason: .serverRestored)
+        #expect(try result().beforeReconstruction.map(\.text) == ["Typed after the restore"])
+        #expect(try result().newest?.text == "Last confirmed")
+        edit.verdict = nil
+        create.verdict = nil
+        #expect(try result().beforeReconstruction.map(\.text) == ["Typed after the restore"])
+        create.verdict = .accepted
+        edit.waiting = true
+        #expect(try result().beforeReconstruction.isEmpty)
+        #expect(try result().newest?.text == "Typed after the restore")
+        edit.verdict = .accepted
+        edit.waiting = false
+        #expect(try result().newest == nil)
+        #expect(try result().lost.isEmpty)
+    }
+
     @Test func theQueueSaysWhichTextsThereDoesntHold() {
         typealias Q = TextRule.Queued
         func create(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer, creates: true, seq: 1) }
@@ -62,7 +105,7 @@ import Testing
         for (queued, newest, lost) in cases {
             let unsent = TextRule.unsent(queued)
             #expect(unsent.newest?.text == newest, "\(queued)")
-            #expect(unsent.lost == lost, "\(queued)")
+            #expect(unsent.lost.map(\.text) == lost, "\(queued)")
         }
     }
 
@@ -99,7 +142,7 @@ import Testing
         for (queued, newest, lost) in cases {
             let unsent = TextRule.unsent(queued)
             #expect(unsent.newest?.text == newest, "\(queued)")
-            #expect(unsent.lost == lost, "\(queued)")
+            #expect(unsent.lost.map(\.text) == lost, "\(queued)")
         }
     }
 }

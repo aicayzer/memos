@@ -45,11 +45,12 @@ enum TextRule {
         case held
     }
 
-    /// A text queued for one memo, with there's answer. A create sends the memo's newest text.
+    /// A create normally sends the memo's newest text. A reconstruction sends the last confirmed body instead.
     struct Queued: Equatable, Sendable {
         var text: String
         var answer: Answer
         var creates = false
+        var reconstructs = false
         let seq: Int64
         /// The highest number assigned when the answer was recorded. Older answers have no boundary.
         var answeredAfterSeq: Int64?
@@ -62,23 +63,42 @@ enum TextRule {
         var newest: Queued?
         /// The edits there refused or holds back, in queue order, less each that a later text was typed over.
         /// Under the rule each becomes a memo of its own.
-        var lost: [String]
+        var lost: [Queued]
+        /// Earlier drafts hidden when the core laid the confirmed body back over them after a restore.
+        var beforeReconstruction: [Queued]
+        var reconstructing: Bool
     }
 
-    /// Reads one memo's queued texts, in queue order. A create sends the memo's newest text, so what was queued
-    /// before it is in it.
+    /// Reads one memo's texts in the order the store assigned their queue numbers.
     ///
     /// An edit there refused or holds back is lost unless a later text queued here was typed over it, since then
     /// the later text holds it. When the queue can't tell, the edit is lost, so it is kept twice rather than not at
     /// all.
     static func unsent(_ queued: [Queued]) -> Unsent {
-        let open = Array(queued[(queued.lastIndex(where: \.creates) ?? queued.startIndex)...])
-        var lost: [String] = []
+        let creation = queued.lastIndex(where: \.creates)
+        let reconstruction = creation.flatMap { queued[$0].reconstructs ? queued[$0] : nil }
+        let earlier = queued[..<(creation ?? queued.startIndex)]
+        let replaced = earlier.lastIndex { $0.creates && !$0.reconstructs } ?? earlier.startIndex
+        // Once the reconstructed create lands, the copy shows the newest edit that waited for it.
+        let typed = queued.filter { !($0.reconstructs && $0.answer == .taken) }
+        let start = typed.lastIndex(where: \.creates) ?? typed.startIndex
+        let open = Array(typed[start...])
+        var lost: [Queued] = []
         for (index, text) in open.enumerated() where !text.creates && (text.answer == .refused || text.answer == .held) {
-            let replaced = open[(index + 1)...].contains { typed($0, over: text) }
-            if !replaced, !lost.contains(text.text) { lost.append(text.text) }
+            let replaced = open[(index + 1)...].contains { Self.typed($0, over: text) }
+            if !replaced {
+                if let duplicate = lost.firstIndex(where: { $0.text == text.text }) { lost[duplicate] = text }
+                else { lost.append(text) }
+            }
         }
-        return Unsent(newest: open.last.flatMap { $0.answer == .taken ? nil : $0 }, lost: lost)
+        let newest = open.last.flatMap { $0.answer == .taken ? nil : $0 }
+        let reconstructing = reconstruction != nil && reconstruction?.answer != .taken
+        let beforeReconstruction = reconstruction == nil ? [] : earlier[replaced...].filter { write in
+            guard !write.creates, write.answer != .taken, !lost.contains(write) else { return false }
+            return reconstructing || newest?.seq != write.seq
+        }
+        return Unsent(newest: newest, lost: lost,
+                      beforeReconstruction: beforeReconstruction, reconstructing: reconstructing)
     }
 
     /// Whether here still showed `earlier`'s text when `later` was queued, or a text typed over it. Here shows a
