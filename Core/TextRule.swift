@@ -37,10 +37,11 @@ enum TextRule {
         case unanswered
         /// There holds the text: as the memo's, merged into it, or as a conflicted copy beside it.
         case taken
-        /// There refused the text, so it doesn't hold it, and here goes back to the text there kept.
+        /// There refused the text, so it doesn't hold it, and once the refusal reaches here, here goes back to the
+        /// text there kept.
         case refused
         /// There won't take the text unless it is sent again, which nothing here asks for, so there doesn't hold
-        /// it. Here still shows it, so a text typed after it was typed over it.
+        /// it. Here keeps showing it until it is let go of.
         case held
     }
 
@@ -49,6 +50,10 @@ enum TextRule {
         var text: String
         var answer: Answer
         var creates = false
+        /// When here queued it, by here's clock, or nil when unknown.
+        var queuedAt: Date?
+        /// When there's answer reached here, by the same clock, or nil when unknown or unanswered.
+        var answeredAt: Date?
     }
 
     /// The texts of one memo's queue that there doesn't hold.
@@ -56,21 +61,34 @@ enum TextRule {
         /// The newest text queued, answered or not, unless there took it. While there holds none of the memo, such
         /// as when it refused the memo's create, this is the memo's text.
         var newest: Queued?
-        /// The edits there doesn't hold and won't, in queue order: the newest edit there refused, and the newest
-        /// edit when there holds it back. Under the rule each becomes a memo of its own. An edit queued after a
-        /// refused one doesn't replace it, even one there took: that edit may have been typed over the text there
-        /// kept, which is not this one. One queued after a held edit does, since here still showed the held text
-        /// when it was typed.
+        /// The edits there refused or holds back, in queue order, less each that a later text was typed over.
+        /// Under the rule each becomes a memo of its own.
         var lost: [String]
     }
 
     /// Reads one memo's queued texts, in queue order. A create sends the memo's newest text, so what was queued
     /// before it is in it.
+    ///
+    /// An edit there refused or holds back is lost unless a later text queued here was typed over it, since then
+    /// the later text holds it. When the queue can't tell, the edit is lost, so it is kept twice rather than not at
+    /// all.
     static func unsent(_ queued: [Queued]) -> Unsent {
-        let open = queued[(queued.lastIndex(where: \.creates) ?? queued.startIndex)...]
+        let open = Array(queued[(queued.lastIndex(where: \.creates) ?? queued.startIndex)...])
         var lost: [String] = []
-        if let refused = open.last(where: { $0.answer == .refused && !$0.creates }) { lost.append(refused.text) }
-        if let last = open.last, last.answer == .held, !last.creates, !lost.contains(last.text) { lost.append(last.text) }
+        for (index, text) in open.enumerated() where !text.creates && (text.answer == .refused || text.answer == .held) {
+            let replaced = open[(index + 1)...].contains { typed($0, over: text) }
+            if !replaced, !lost.contains(text.text) { lost.append(text.text) }
+        }
         return Unsent(newest: open.last.flatMap { $0.answer == .taken ? nil : $0 }, lost: lost)
+    }
+
+    /// Whether here still showed `earlier`'s text when `later` was queued. Here shows a held text until it is let
+    /// go of, and a refused one until the refusal reaches here, which only both times tell. A clock set back
+    /// between the two queuings makes them unreadable.
+    private static func typed(_ later: Queued, over earlier: Queued) -> Bool {
+        guard earlier.answer == .refused else { return true }
+        guard let queued = later.queuedAt, let refused = earlier.answeredAt, let earlierQueued = earlier.queuedAt,
+              earlierQueued <= queued else { return false }
+        return queued < refused
     }
 }

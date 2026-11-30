@@ -378,6 +378,8 @@ final class Flag: Sendable {
         try await Task.sleep(for: .milliseconds(5))
         _ = try await store.update(id, markdown: "Third edit\n")
         await store.drained()
+        // Each edit was typed before any refusal came back, a millisecond or more later in the queue's times.
+        try await Task.sleep(for: .milliseconds(3))
 
         fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
         await store.requestDrain()
@@ -473,10 +475,10 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
-    /// An edit Marfa refused and a later edit it holds back are each kept as a memo of their own: the later edit may
-    /// have been typed over the text Marfa kept, so it doesn't replace the refused one.
+    /// An edit Marfa holds back, typed before Marfa's refusal of the edit ahead of it came back, was typed over the
+    /// refused text, so only the held edit is kept, and the refused one is let go of without a word.
     @Test(.timeLimit(.minutes(1)))
-    func aRefusedEditAndAHeldOneAfterItAreBothKept() async throws {
+    func aHeldEditTypedOverARefusedOneIsKeptAlone() async throws {
         let seeded = MarfaFixture.item("Seeded\n")
         let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
         defer { try? FileManager.default.removeItem(at: cache) }
@@ -486,6 +488,8 @@ final class Flag: Sendable {
         _ = try await store.update(id, markdown: "Refused here\n")
         _ = try await store.update(id, markdown: "Held here\n")
         await store.drained()
+        // The queue's times are in milliseconds, and one shared with the refusal can't tell which came first.
+        try await Task.sleep(for: .milliseconds(3))
 
         fake.verdict = { write in
             switch write.kind == .updateItem ? Self.body(of: write) : nil {
@@ -497,11 +501,67 @@ final class Flag: Sendable {
         await store.requestDrain()
         await store.drained()
         await store.drained()
-        #expect(Set(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown)) == ["Refused here\n", "Held here\n"])
+        #expect(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown) == ["Held here\n"])
         #expect(try await store.get(id)?.markdown == "Seeded\n")
         let problem = await store.status().problem
-        #expect(problem == "Marfa didn't accept a change to “Refused here”: The body is not allowed, so your changes are in a new memo.")
+        #expect(problem == "A change to “Held here” couldn't be sent to Marfa, so your changes are in a new memo.")
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+    }
+
+    /// Two edits to one memo that Marfa doesn't take, each refused or held back. The copy drains by itself, as the
+    /// follow does, so both answers are in the queue when Memos reads it, here at the freeze before a move out. An
+    /// edit typed after the first's refusal came back was typed over Marfa's text, so both texts are kept; one typed
+    /// before it, or while the copy still showed a held text, holds the first text, so only it is kept.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (Verdict.refused(MarfaMemoStoreTests.refusals[0]), Verdict.refused(MarfaMemoStoreTests.refusals[0]), true, ["First\n", "Second\n"]),
+        (.refused(MarfaMemoStoreTests.refusals[0]), .refused(MarfaMemoStoreTests.refusals[0]), false, ["Second\n"]),
+        (.refused(MarfaMemoStoreTests.refusals[0]), .blocked(reason: .failingAlone), true, ["First\n", "Second\n"]),
+        (.refused(MarfaMemoStoreTests.refusals[0]), .blocked(reason: .failingAlone), false, ["Second\n"]),
+        (.blocked(reason: .failingAlone), .refused(MarfaMemoStoreTests.refusals[0]), true, ["Second\n"]),
+        (.blocked(reason: .failingAlone), .refused(MarfaMemoStoreTests.refusals[0]), false, ["Second\n"]),
+    ])
+    func twoEditsMarfaDoesntTakeAreKeptUnlessTheSecondWasTypedOverTheFirst(
+        first: Verdict, second: Verdict, typedAfterTheAnswer: Bool, kept: [String]
+    ) async throws {
+        let seeded = MarfaFixture.item("Seeded\n")
+        let fake = WorkingCopy.fake(items: [seeded], itemTypes: [try await MarfaFixture.noteType()])
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        // Without a server the store never drains, so only the copy's own drains answer.
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: false)
+        await store.start()
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { write in
+            switch write.kind == .updateItem ? Self.body(of: write) : nil {
+            case "First\n"?: first
+            case "Second\n"?: second
+            default: .accepted
+            }
+        }
+        _ = try await store.update(id, markdown: "First\n", expecting: "Seeded\n")
+        if typedAfterTheAnswer {
+            _ = try await fake.copy.queue.drain()
+            try await Task.sleep(for: .milliseconds(3))
+            let shown = try #require(try await store.get(id)).markdown
+            #expect(shown == (Self.answer(first) == .refused ? "Seeded\n" : "First\n"))
+            _ = try await store.update(id, markdown: "Second\n", expecting: shown)
+        } else {
+            _ = try await store.update(id, markdown: "Second\n", expecting: "First\n")
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        _ = try await fake.copy.queue.drain()
+
+        await store.freeze()
+        #expect(Set(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown)) == Set(kept))
+        #expect(try await store.get(id)?.markdown == "Seeded\n")
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
+        #expect(try await store.textLeftBehind() == nil)
+    }
+
+    private static func answer(_ verdict: Verdict) -> TextRule.Answer {
+        if case .refused = verdict { return .refused }
+        return .held
     }
 
     /// A held edit stays in the queue, counted and told, while the later edit typed over it hasn't reached Marfa, so

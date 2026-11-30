@@ -531,7 +531,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         var texts: [(item: String, texts: [TextRule.Queued])] = []
         for write in writes where write.kind == .createItem || write.kind == .updateItem {
             guard let item = write.itemId, let body = body(of: write) else { continue }
-            let text = TextRule.Queued(text: body, answer: answer(write.verdict), creates: write.kind == .createItem)
+            let text = TextRule.Queued(text: body, answer: answer(write.verdict), creates: write.kind == .createItem,
+                                       queuedAt: date(write.queuedAt), answeredAt: date(write.answeredAt))
             if let index = texts.firstIndex(where: { $0.item == item }) { texts[index].texts.append(text) }
             else { texts.append((item, [text])) }
         }
@@ -689,7 +690,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                     if verdict.kind == .createItem {
                         problems.append("Marfa didn't accept “\(memo.title)”: \(Self.detail(refusal)). It stays in Memos on this Mac.")
                     }
-                // A refused edit is told once, when its text is kept.
+                // A refused edit is told once, when its text is kept, and not at all when a later text holds it.
                 } else if verdict.kind != .updateItem {
                     problems.append(Self.words(for: refusal))
                 }
