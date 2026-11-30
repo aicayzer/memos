@@ -41,7 +41,7 @@ enum TextRule {
         /// text there kept.
         case refused
         /// There won't take the text unless it is sent again, which nothing here asks for, so there doesn't hold
-        /// it. Here keeps showing it until it is let go of, or, when it is dead, until there takes a later text.
+        /// it. Here keeps showing it until it is let go of or there accepts a later edit covering its body.
         case held
     }
 
@@ -50,10 +50,9 @@ enum TextRule {
         var text: String
         var answer: Answer
         var creates = false
-        /// When here queued it, by here's clock, or nil when unknown.
-        var queuedAt: Date?
-        /// When there's answer reached here, by the same clock, or nil when unknown or unanswered.
-        var answeredAt: Date?
+        let seq: Int64
+        /// The highest number assigned when the answer was recorded. Older answers have no boundary.
+        var answeredAfterSeq: Int64?
     }
 
     /// The texts of one memo's queue that there doesn't hold.
@@ -83,13 +82,11 @@ enum TextRule {
     }
 
     /// Whether here still showed `earlier`'s text when `later` was queued, or a text typed over it. Here shows a
-    /// held text until it is let go of, or a dead one until there takes a later text, and a refused one until the
-    /// refusal reaches here, which only both times tell. A clock set back between the two queuings makes them
-    /// unreadable.
+    /// held text until it is let go of or there accepts a later edit covering its body, and a refused one until the
+    /// refusal reaches here.
     private static func typed(_ later: Queued, over earlier: Queued) -> Bool {
         guard earlier.answer == .refused else { return true }
-        guard let queued = later.queuedAt, let refused = earlier.answeredAt, let earlierQueued = earlier.queuedAt,
-              earlierQueued <= queued else { return false }
-        return queued < refused
+        guard let boundary = earlier.answeredAfterSeq else { return false }
+        return later.seq <= boundary
     }
 }

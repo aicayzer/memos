@@ -133,32 +133,27 @@ import Testing
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let noteType = try await MarfaFixture.noteType()
-        let released = Releases()
+        let keys = Mutex<[String]>([])
         let fakes = Mutex<[FakeCopy]>([])
         let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
             let fake = WorkingCopy.fake(items: [], itemTypes: [noteType])
-            // Left unanswered until the release, so its answer shows a drain ran after it.
             fake.verdict = { write in
-                switch write.body["properties"]?.object?["body"]?.string {
-                case "On a spent key\n": .blocked(reason: .keySpent)
-                case "Sent after the release\n": released.reasons.isEmpty ? nil : .accepted
-                default: .accepted
+                keys.withLock { keys in
+                    keys.append(write.idempotencyKey)
+                    return keys.count == 1 ? .blocked(reason: .keySpent) : .accepted
                 }
             }
             fakes.withLock { $0.append(fake) }
-            return try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true,
-                                      calls: MarfaFixture.releasing(into: released))
+            return try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
         })
         _ = try await library.convertToMarfa(server: "https://marfa.invalid")
         let store = try #require(try await library.marfaStore())
-        _ = try await library.create(markdown: "Sent after the release\n")
-        await store.drained()
         _ = try await library.create(markdown: "On a spent key\n")
         await store.drained()
 
-        #expect(released.reasons == [.keySpent])
+        #expect(keys.withLock { $0.count == 2 && Set($0).count == 2 })
         let fake = try #require(fakes.withLock { $0.first })
-        #expect(fake.writes.first { $0.body["properties"]?.object?["body"]?.string == "Sent after the release\n" }?.verdict == .accepted)
+        #expect(fake.writes.first { $0.body["properties"]?.object?["body"]?.string == "On a spent key\n" }?.verdict == .accepted)
         let status = try #require(await library.marfaStatus())
         #expect(status.stuck.isEmpty)
         let content = Self.content(status)

@@ -1,4 +1,5 @@
 import Foundation
+import Marfa
 
 struct Memo: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
@@ -153,4 +154,14 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
     private static func unshielded(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
         scalar.value >= 0xE021 && scalar.value <= 0xE07E ? Unicode.Scalar(scalar.value - 0xE000)! : scalar
     }
+}
+
+extension UUID {
+    /// Memo IDs are UUIDs on disk. The SDK generates their canonical UUIDv7 strings.
+    static func memoID(at date: Date = .now) -> UUID {
+        UUID(uuidString: ItemID.make(at: date))!
+    }
+
+    var isVersion7: Bool { ItemID.isValid(marfaID) }
+    var marfaID: String { uuidString.lowercased() }
 }

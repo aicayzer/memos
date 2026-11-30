@@ -25,8 +25,8 @@ import Testing
 
     @Test func theQueueSaysWhichTextsThereDoesntHold() {
         typealias Q = TextRule.Queued
-        func create(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer, creates: true) }
-        func edit(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer) }
+        func create(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer, creates: true, seq: 1) }
+        func edit(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer, seq: 2) }
         let cases: [(queued: [Q], newest: String?, lost: [String])] = [
             ([], nil, []),
             ([create("A", .unanswered)], "A", []),
@@ -35,7 +35,7 @@ import Testing
             ([create("A", .refused), edit("B", .unanswered)], "B", []),
             ([create("A", .refused), edit("B", .refused)], "B", ["B"]),
             ([edit("A", .taken), edit("B", .unanswered)], "B", []),
-            // With no times, the queue can't tell whether a later text was typed over a refused one or over the text
+            // With no answer boundary, the queue can't tell whether a later text was typed over a refused one or over the text
             // there kept, so it keeps both.
             ([edit("A", .refused), edit("B", .taken)], nil, ["A"]),
             ([edit("A", .refused), edit("B", .unanswered)], "B", ["A"]),
@@ -70,9 +70,8 @@ import Testing
     /// Here shows a refused text until the refusal is answered, and a held text until it is let go of.
     @Test func aLaterTextReplacesALostOneOnlyWhenItWasTypedOverIt() {
         typealias Q = TextRule.Queued
-        func at(_ seconds: Double?) -> Date? { seconds.map { Date(timeIntervalSinceReferenceDate: $0) } }
-        func edit(_ text: String, _ answer: TextRule.Answer, queued: Double?, answered: Double? = nil) -> Q {
-            Q(text: text, answer: answer, queuedAt: at(queued), answeredAt: at(answered))
+        func edit(_ text: String, _ answer: TextRule.Answer, queued: Int64, answered: Int64? = nil) -> Q {
+            Q(text: text, answer: answer, seq: queued, answeredAfterSeq: answered)
         }
         let cases: [(queued: [Q], newest: String?, lost: [String])] = [
             // Two refused edits: the second typed after the first's refusal came back, over there's text, or before it.
@@ -92,12 +91,10 @@ import Testing
             // Each refused edit is judged by the text after it.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 2, answered: 6),
               edit("C", .refused, queued: 7, answered: 8)], "C", ["B", "C"]),
-            // The queue can't tell, so both stay: queued in the same instant as the refusal, a refusal with no time,
-            // a later text with no time, or a clock that went back.
-            ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 3, answered: 4)], "B", ["A", "B"]),
+            // The boundary includes a write queued exactly at the high-water mark.
+            ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 3, answered: 4)], "B", ["B"]),
+            // An answer recorded before the store tracked the boundary retains both texts.
             ([edit("A", .refused, queued: 1), edit("B", .refused, queued: 2, answered: 4)], "B", ["A", "B"]),
-            ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: nil, answered: 4)], "B", ["A", "B"]),
-            ([edit("A", .refused, queued: 5, answered: 7), edit("B", .refused, queued: 3, answered: 8)], "B", ["A", "B"]),
         ]
         for (queued, newest, lost) in cases {
             let unsent = TextRule.unsent(queued)
@@ -120,97 +117,16 @@ struct SeededRandom: RandomNumberGenerator {
     }
 }
 
-/// Marfa as the drain meets it: which memos it deleted, which edits it refuses, holds back until they are sent
-/// again, or meets with a change of its own, whether it refuses or holds back new memos, and whether it can be
-/// reached. It keeps each conflicted copy's text, as Marfa keeps the copy, and every text it took.
-///
-/// Behind a held-back edit it sends the later edit to the same row in the same pass, as the core does
-/// (`queue-and-verdicts/answer-frees-follower`). With the fake copy, it holds what the core holds
-/// (`held-behind-ahead`, `held-reason`): a write behind one sent without an answer, and one that depends on a
-/// held-back create; one that depends on a dead create is refused unsent.
-///
-/// It doesn't model a write blocked on the credential, which stops the drain and holds every write behind it, a
-/// write blocked on a spent key, a merged answer, or a held-back or refused tag, move or delete.
-final class MarfaServerDouble: Sendable {
-    private struct State {
-        var online = true
-        var gone: Set<String> = []
-        var neverCreated: Set<String> = []
-        var refusing: Set<String> = []
-        var holding: [String: Verdict] = [:]
-        var refusingCreates = false
-        var holdingCreates: Verdict?
-        var changedThere: Set<String> = []
-        var conflictedCopies: [String] = []
-        var taken: [String: [String]] = [:]
-    }
-
-    /// The answers that hold an edit back until it is sent again: given up, or blocked for a reason only a release
-    /// clears.
-    static let holds: [Verdict] = [.dead] + [BlockedReason.ancestorUnavailable, .conflictUnresolved, .failingAlone,
-                                            .instanceChanged, .recordUnread, .serverRestored].map { .blocked(reason: $0) }
-
-    private let state = Mutex(State())
-
-    func set(online: Bool) { state.withLock { $0.online = online } }
-    func delete(_ id: Memo.ID) { _ = state.withLock { $0.gone.insert(id.marfaID) } }
-    func refuse(_ id: Memo.ID, _ refusing: Bool) {
-        state.withLock { if refusing { $0.refusing.insert(id.marfaID) } else { $0.refusing.remove(id.marfaID) } }
-    }
-    func hold(_ id: Memo.ID, as verdict: Verdict?) { state.withLock { $0.holding[id.marfaID] = verdict } }
-    func refuseCreates(_ refusing: Bool) { state.withLock { $0.refusingCreates = refusing } }
-    func holdCreates(as verdict: Verdict?) { state.withLock { $0.holdingCreates = verdict } }
-    func change(_ id: Memo.ID) { _ = state.withLock { $0.changedThere.insert(id.marfaID) } }
-    func settle() {
-        state.withLock { state in
-            state.changedThere.removeAll()
-            state.holding.removeAll()
-            state.holdingCreates = nil
-        }
-    }
-    var conflictedCopies: [String] { state.withLock { $0.conflictedCopies } }
-    /// Every text Marfa took for these items.
-    func taken(_ items: Set<String>) -> Set<String> { state.withLock { state in Set(items.flatMap { state.taken[$0] ?? [] }) } }
-
-    func verdict(_ write: QueuedWrite) -> Verdict? {
-        state.withLock { state in
-            guard state.online else { return nil }
-            if write.kind == .createItem, state.refusingCreates {
-                if let id = write.itemId { state.neverCreated.insert(id) }
-                return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The memo is not allowed.", trashed: false))
-            }
-            if write.kind == .createItem, let held = state.holdingCreates { return held }
-            let body = write.body["properties"]?.object?["body"]?.string
-            guard write.kind == .updateItem, let id = write.itemId else {
-                if write.kind == .createItem, let id = write.itemId {
-                    state.neverCreated.remove(id)
-                    if let body { state.taken[id, default: []].append(body) }
-                }
-                return .accepted
-            }
-            if state.gone.contains(id) { return .refused(MarfaFixture.gone) }
-            // A create refused once leaves no item, so an edit that raced past the refusal finds none.
-            if state.neverCreated.contains(id) {
-                return .refused(Refusal(reason: "not_found", code: "item_not_found", message: "No such item.", trashed: false))
-            }
-            if state.refusing.contains(id) {
-                return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The body is not allowed.", trashed: false))
-            }
-            if let held = state.holding[id] { return held }
-            if state.changedThere.remove(id) != nil, let body {
-                state.conflictedCopies.append(body)
-                return .conflicted(siblingId: UUID.v7().marfaID, fields: ["body"])
-            }
-            if let body { state.taken[id, default: []].append(body) }
-            return .accepted
-        }
-    }
-}
-
 /// Replays generated sequences of events and checks that every text the person typed survives: in a memo of the
 /// active library, in a memo Marfa holds, or among the unsent writes shown and given up at a sign-out without
 /// copying. Each sequence comes from a seed, printed with the steps when the check fails.
 @Suite struct TextInterleavingTests {
+    /// Offset the default ranges to replay additional, disjoint batches.
+    static func seeds(_ range: ClosedRange<UInt64>) -> [UInt64] {
+        let offset = ProcessInfo.processInfo.environment["MEMOS_SEED_OFFSET"].flatMap(UInt64.init) ?? 0
+        return range.map { $0 &+ offset }
+    }
+
     /// Edits, creates and deletes, the editor's conflict answer, an App Intent appending, another app archiving a
     /// memo Marfa took, drains with every verdict (accepted, conflicted, refused, deleted in Marfa, edits and new
     /// memos given up or held back until sent again with the writes held behind them, unanswered while offline, and
@@ -220,18 +136,57 @@ final class MarfaServerDouble: Sendable {
     /// such a memo may stop the move out. Once Marfa answers everything,
     /// every new memo it still holds back is counted among the changes that can't be sent.
     ///
-    /// The fake copy does not follow a server: a memo Marfa deleted or changed stays in the copy as it was, and a
-    /// conflicted edit stays applied there while the double keeps the conflicted copy's text.
-    @Test(arguments: (UInt64(1)...64).map { $0 })
+    /// The fake owns queue ordering, answers, held followers and withdrawal. Its recorded conflict receipts
+    /// identify the bodies kept on siblings that it does not materialize.
+    @Test(arguments: Self.seeds(1...64))
     func everyTypedTextSurvivesTheDrain(seed: UInt64) async throws {
         var random = SeededRandom(seed: seed)
-        let server = MarfaServerDouble()
         let seeded = (0..<4).map { MarfaFixture.item("Marfa \($0)") }
         let (store, fake, cache) = try await MarfaFixture.store(items: seeded)
         defer { try? FileManager.default.removeItem(at: cache) }
-        fake.verdict = { server.verdict($0) }
+        let refusal = Verdict.refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "Body refused."))
+        let holds: [Verdict] = [.dead] + [BlockedReason.ancestorUnavailable, .conflictUnresolved, .failingAlone,
+                                         .instanceChanged, .recordUnread, .serverRestored].map { .blocked(reason: $0) }
+        let existing = Mutex(Set(seeded.map(\.id)))
+        let online = Mutex(true)
+        let createAnswer = Mutex(Verdict.accepted)
+        let editAnswers = Mutex<[String: Verdict]>([:])
+        fake.verdict = { write in
+            guard online.withLock({ $0 }) else { return nil }
+            guard let id = write.itemId else { return .accepted }
+            if write.kind == .createItem {
+                let answer = createAnswer.withLock { $0 }
+                if answer == .accepted { _ = existing.withLock { $0.insert(id) } }
+                return answer
+            }
+            if write.kind == .deleteItem { _ = existing.withLock { $0.remove(id) } }
+            guard write.kind == .updateItem else { return .accepted }
+            // An edit can race the refusal of its create and reach the chooser without a dependency.
+            guard existing.withLock({ $0.contains(id) }) else { return .refused(MarfaFixture.gone) }
+            return editAnswers.withLock { $0[id] ?? .accepted }
+        }
         var required: Set<String> = []
         var archived: Set<String> = []
+        func heldElsewhere() -> Set<String> {
+            var siblings: Set<String> = []
+            var archivedBodies: [String: String] = [:]
+            for write in fake.writes {
+                guard let id = write.itemId, let body = write.body["properties"]?.object?["body"]?.string else { continue }
+                if case .conflicted? = write.verdict { siblings.insert(body) }
+                if archived.contains(id), Self.took(write.verdict) { archivedBodies[id] = body }
+            }
+            return siblings.union(archivedBodies.values)
+        }
+        func history(of bodies: Set<String>) -> String {
+            let writes = fake.writes
+            let ids = Set(writes.compactMap { write -> String? in
+                guard let body = write.body["properties"]?.object?["body"]?.string, bodies.contains(body) else { return nil }
+                return write.itemId
+            })
+            return writes.filter { $0.itemId.map(ids.contains) == true }.map {
+                "\($0.seq) \($0.itemId ?? "") \($0.kind) \($0.body["properties"]?.object?["body"]?.string ?? "") \(String(describing: $0.verdict)) after \(String(describing: $0.answeredAfterSeq))"
+            }.joined(separator: "\n")
+        }
         var stops = 0
         var reads: [Memo.ID: String] = [:]
         var steps: [String] = []
@@ -301,20 +256,29 @@ final class MarfaServerDouble: Sendable {
             case 6:
                 guard let memo else { continue }
                 steps.append("Marfa deletes \(memo.id)")
-                server.delete(memo.id)
+                _ = existing.withLock { $0.remove(memo.id.marfaID) }
             case 7:
                 guard let memo else { continue }
                 let refusing = Bool.random(using: &random)
                 steps.append("Marfa \(refusing ? "refuses" : "takes") edits of \(memo.id)")
-                server.refuse(memo.id, refusing)
+                editAnswers.withLock { $0[memo.id.marfaID] = refusing ? refusal : nil }
             case 8:
                 guard let memo else { continue }
-                steps.append("Marfa changes \(memo.id)")
-                server.change(memo.id)
+                // A lone edit can receive a conflict receipt. Following an unsent edit onto the sibling
+                // is explicitly unsupported by FakeCopy, so this event finishes before another edit is typed.
+                await store.drained()
+                guard try await !fake.copy.queue.all().contains(where: { $0.itemId == memo.id.marfaID && $0.verdict == nil }),
+                      online.withLock({ $0 }) else { continue }
+                let text = typed()
+                steps.append("concurrent change while typing \(text) in \(memo.id)")
+                let old = editAnswers.withLock { $0.updateValue(.conflicted(siblingId: ItemID.make(), fields: ["body"]), forKey: memo.id.marfaID) }
+                try await save(memo.id, text, expecting: memo.markdown)
+                await store.drained()
+                editAnswers.withLock { $0[memo.id.marfaID] = old }
             case 9:
-                let online = Bool.random(using: &random)
-                steps.append(online ? "online" : "offline")
-                server.set(online: online)
+                let connected = Bool.random(using: &random)
+                steps.append(connected ? "online" : "offline")
+                online.withLock { $0 = connected }
             case 10, 11:
                 steps.append("drain")
                 await store.requestDrain()
@@ -330,31 +294,31 @@ final class MarfaServerDouble: Sendable {
                     }
                     #expect(waiting, "seed \(seed): a move out stopped (\(stop.localizedDescription)) after:\n\(steps.joined(separator: "\n"))")
                 } else {
-                    let copied = Set(try await store.allMemos().map(\.markdown)).union(server.conflictedCopies).union(server.taken(archived))
+                    let copied = Set(try await store.allMemos().map(\.markdown)).union(heldElsewhere())
                     let left = required.subtracting(copied)
-                    #expect(left.isEmpty, "seed \(seed): a move out would leave \(left.sorted()) behind after:\n\(steps.joined(separator: "\n"))")
+                    #expect(left.isEmpty, "seed \(seed): a move out would leave \(left.sorted()) behind. Queue history:\n\(history(of: left))\nSteps:\n\(steps.joined(separator: "\n"))")
                 }
                 await store.thaw()
             case 13:
                 let refusing = Bool.random(using: &random)
                 steps.append("Marfa \(refusing ? "refuses" : "takes") new memos")
-                server.refuseCreates(refusing)
+                createAnswer.withLock { $0 = refusing ? refusal : .accepted }
             case 14:
                 guard let memo else { continue }
-                let held = Bool.random(using: &random) ? MarfaServerDouble.holds.randomElement(using: &random) : nil
+                let held = Bool.random(using: &random) ? holds.randomElement(using: &random) : nil
                 steps.append("Marfa \(held.map { "holds back edits of \(memo.id) as \($0)" } ?? "stops holding back edits of \(memo.id)")")
-                server.hold(memo.id, as: held)
+                editAnswers.withLock { $0[memo.id.marfaID] = held }
             case 15:
                 // Another app sees a memo only once Marfa took it.
                 guard let memo, Int.random(in: 0..<4, using: &random) == 0,
-                      try await !fake.copy.queue.all().contains(where: { $0.kind == .createItem && $0.itemId == memo.id.marfaID && !Self.took($0.verdict) }),
+                      existing.withLock({ $0.contains(memo.id.marfaID) }),
                       (try? await fake.copy.items.transition(memo.id.marfaID, to: .archived)) != nil else { continue }
                 steps.append("another app archives \(memo.id)")
                 archived.insert(memo.id.marfaID)
             case 16:
-                let held = Bool.random(using: &random) ? MarfaServerDouble.holds.randomElement(using: &random) : nil
+                let held = Bool.random(using: &random) ? holds.randomElement(using: &random) : nil
                 steps.append(held.map { "Marfa holds back new memos as \($0)" } ?? "Marfa stops holding back new memos")
-                server.holdCreates(as: held)
+                createAnswer.withLock { $0 = held ?? .accepted }
             case 17:
                 // The copy's own drain, as the follow runs it, answers without the store settling, so a refusal
                 // can come back between two edits and the edit after it is typed over the text Marfa kept.
@@ -362,7 +326,6 @@ final class MarfaServerDouble: Sendable {
                 steps.append("the copy drains by itself")
                 await store.drained()
                 _ = try await fake.copy.queue.drain()
-                try await Task.sleep(for: .milliseconds(2))
                 guard let shown = try await store.get(memo.id)?.markdown else { continue }
                 let text = typed()
                 steps.append("type \(text) in \(memo.id)")
@@ -373,16 +336,16 @@ final class MarfaServerDouble: Sendable {
                 await Task.yield()
             }
         }
-        server.set(online: true)
-        server.refuseCreates(false)
-        server.settle()
+        online.withLock { $0 = true }
+        createAnswer.withLock { $0 = .accepted }
+        editAnswers.withLock { $0.removeAll() }
         for _ in 0..<5 {
             await store.requestDrain()
             await store.drained()
         }
         // Nothing lets go of a held-back create, so the status must count each.
         let heldCreates = try await fake.copy.queue.all().filter { write in
-            write.kind == .createItem && MarfaServerDouble.holds.contains { $0 == write.verdict }
+            write.kind == .createItem && holds.contains { $0 == write.verdict }
         }.count
         let counted = await store.status().stuck[.heldBack] ?? 0
         #expect(counted >= heldCreates, "seed \(seed): \(heldCreates) new memos held back, \(counted) counted, after:\n\(steps.joined(separator: "\n"))")
@@ -390,11 +353,11 @@ final class MarfaServerDouble: Sendable {
         let stop = try await store.textLeftBehind()
         #expect(stop == nil, "seed \(seed): a move out stopped once Marfa answered everything (\(stop?.localizedDescription ?? "")) after:\n\(steps.joined(separator: "\n"))")
         await store.thaw()
-        let held = Set(try await store.list(matching: nil).map(\.markdown)).union(server.conflictedCopies).union(server.taken(archived))
+        let held = Set(try await store.list(matching: nil).map(\.markdown)).union(heldElsewhere())
         let missing = required.subtracting(held)
-        let heldBack = fake.writes.filter { write in MarfaServerDouble.holds.contains { $0 == write.verdict } }.count
+        let heldBack = fake.writes.filter { write in holds.contains { $0 == write.verdict } }.count
         print("everyTypedTextSurvivesTheDrain seed \(seed): \(steps.count) steps, \(required.count) texts, \(heldBack) writes held back, \(heldCreates) new memos still held back, \(archived.count) archived, \(stops) move outs stopped, \(missing.count) lost")
-        #expect(missing.isEmpty, "seed \(seed) lost \(missing.sorted()) after:\n\(steps.joined(separator: "\n"))")
+        #expect(missing.isEmpty, "seed \(seed) lost \(missing.sorted()). Queue history:\n\(history(of: missing))\nSteps:\n\(steps.joined(separator: "\n"))")
     }
 
     private static func took(_ verdict: Verdict?) -> Bool {
@@ -405,15 +368,10 @@ final class MarfaServerDouble: Sendable {
     }
 
     /// Moves into Marfa and out to the app's own file or a Markdown folder, edits on this Mac in each mode, edits
-    /// and new notes in Marfa, file times set ahead or back by another app, and both sign-outs, through real working
-    /// copies opened offline. Every text typed on this Mac or in Marfa must survive.
-    ///
-    /// Marfa is a double the fill seeds into each new copy. The copy is offline, so the double takes the copy's
-    /// queued writes itself, as a server would: an edit made over the text Marfa still holds replaces it, and one
-    /// made over a text Marfa has since changed is kept beside it, as Marfa keeps both. The fill's own creates are
-    /// already in Marfa. The copy never hears back, so a retired copy always holds unsent writes and moving in always
-    /// follows a sign-out: the base a retired copy gives is not reached here.
-    @Test(arguments: (UInt64(11)...50).map { $0 })
+    /// and new notes in Marfa, file times set ahead or back, and both sign-outs. The released fake handles
+    /// connected writes. A copy that goes offline after its fill uses a disposable on-disk store because
+    /// sign-out reads and confirms its unsent writes after closing it.
+    @Test(arguments: Self.seeds(11...50))
     func everyTypedTextSurvivesMovesAndSignOuts(seed: UInt64) async throws {
         var random = SeededRandom(seed: seed)
         let root = FileManager.default.temporaryDirectory.appending(path: "text-interleaving-\(UUID().uuidString)")
@@ -421,43 +379,45 @@ final class MarfaServerDouble: Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let marfa = Mutex<[String: String]>([:])
-        /// What the active copy last had from Marfa for each item, at the fill or when Marfa took its edit.
-        let known = Mutex<[String: String]>([:])
-        let filled = Mutex<Set<String>>([])
+        let noteType = try await MarfaFixture.noteType()
+        let connected = Mutex(true)
+        let active = Mutex<FakeCopy?>(nil)
         let store = LibraryStore(fileURL: root.appending(path: "store.json"), settleTime: .zero, fill: { store in
-            let held = marfa.withLock { $0 }
-            known.withLock { $0 = held }
-            for (id, body) in held {
+            guard !connected.withLock({ $0 }) else { return }
+            for (id, body) in marfa.withLock({ $0 }) {
                 _ = try await store.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string(body)],
                                                             tags: MarfaPlace.defaultTags, tier: .library, id: id))
-                filled.withLock { _ = $0.insert(id) }
             }
+        }, open: { place, _, cache in
+            guard connected.withLock({ $0 }) else {
+                active.withLock { $0 = nil }
+                return try await MarfaMemoStore.open(place: place, server: nil, cache: cache)
+            }
+            let items = try marfa.withLock { rows in
+                try rows.map { id, body in MarfaFixture.item(body, id: try #require(UUID(uuidString: id))) }
+            }
+            let fake = WorkingCopy.fake(items: items, itemTypes: [noteType])
+            active.withLock { $0 = fake }
+            return try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
         })
         var sent: Set<String> = []
-        /// Marfa takes what the active copy queued since it last looked.
+        // Only accepted writes change what the next fill will see. Local rows and unsent bodies cannot
+        // satisfy the remote half of the oracle.
         func send() async throws {
-            guard let copy = try await store.marfaStore()?.copy else { return }
-            for write in try await copy.queue.all() where !sent.contains(write.id) {
+            guard let current = try await store.marfaStore(), let fake = active.withLock({ $0 }) else { return }
+            await current.requestDrain()
+            await current.drained()
+            for write in fake.writes where !sent.contains(write.id) {
+                try #require(Self.took(write.verdict), "seed \(seed): connected write was not taken")
                 sent.insert(write.id)
                 guard let id = write.itemId else { continue }
-                let body = write.body["properties"]?.object?["body"]?.string
                 switch write.kind {
-                case .createItem:
-                    guard let body, !filled.withLock({ $0.contains(id) }) else { continue }
+                case .createItem, .updateItem:
+                    let body = try #require(write.body["properties"]?.object?["body"]?.string)
                     marfa.withLock { $0[id] = body }
-                    known.withLock { $0[id] = body }
-                case .updateItem:
-                    guard let body else { continue }
-                    if marfa.withLock({ $0[id] }) == known.withLock({ $0[id] }) {
-                        marfa.withLock { $0[id] = body }
-                        known.withLock { $0[id] = body }
-                    } else {
-                        marfa.withLock { $0[UUID.v7().marfaID] = body }
-                    }
                 case .deleteItem:
-                    if marfa.withLock({ $0[id] }) == known.withLock({ $0[id] }) { marfa.withLock { $0[id] = nil } }
-                default:
-                    continue
+                    marfa.withLock { $0[id] = nil }
+                default: break
                 }
             }
         }
@@ -512,13 +472,25 @@ final class MarfaServerDouble: Sendable {
                 required.remove(memo.markdown)
             case 5:
                 let body = text("Marfa")
+                let fake = status.mode == .marfa ? active.withLock { $0 } : nil
                 if let id = marfa.withLock({ $0.keys.sorted().randomElement(using: &random) }), Bool.random(using: &random) {
                     steps.append("Marfa changes \(id) to \(body)")
                     if let old = marfa.withLock({ $0[id] }) { required.remove(old) }
-                    marfa.withLock { $0[id] = body }
+                    if let fake {
+                        let row = try #require(try await fake.copy.items.get(id))
+                        _ = try await fake.copy.items.updateAsRead(id, Edit(properties: ["body": .string(body)], baseVersion: row.version))
+                    } else {
+                        marfa.withLock { $0[id] = body }
+                    }
                 } else {
                     steps.append("Marfa makes \(body)")
-                    marfa.withLock { $0[UUID.v7().marfaID] = body }
+                    let id = ItemID.make()
+                    if let fake {
+                        _ = try await fake.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string(body)],
+                                                                   tier: .library, id: id))
+                    } else {
+                        marfa.withLock { $0[id] = body }
+                    }
                 }
                 required.insert(body)
             case 6:
@@ -527,7 +499,9 @@ final class MarfaServerDouble: Sendable {
                     steps.append("sign out of the retired library")
                     try await store.forgetRetiredMarfa(confirming: retired)
                 }
-                steps.append("move in")
+                let staysOnline = Bool.random(using: &random)
+                connected.withLock { $0 = staysOnline }
+                steps.append(staysOnline ? "move in online" : "move in and lose the connection after the fill")
                 _ = try await store.convertToMarfa(server: MarfaFixture.place().server)
             case 7:
                 guard status.mode == .marfa else { continue }
@@ -538,9 +512,14 @@ final class MarfaServerDouble: Sendable {
                 guard status.mode == .marfa else { continue }
                 let unsent = try #require(try await store.marfaUnsent())
                 steps.append("sign out without copying, giving up \(unsent.writes.count) writes")
-                // Marfa already took every write the double has seen, so only a write it never saw gives text up.
-                for typed in required where unsent.writes.contains(where: { !sent.contains($0.id) && $0.body.contains(typed) }) {
-                    givenUp.insert(typed)
+                // Only the exact bodies shown for confirmation may be given up. Uploaded bodies still
+                // belong to the remote library, including rows used to seed an offline copy's fill.
+                let remote = Set(marfa.withLock { $0.values })
+                for write in unsent.writes where !sent.contains(write.id) {
+                    let fields = try JSONObject(json: write.body)
+                    if let body = fields["properties"]?.object?["body"]?.string, !remote.contains(body) {
+                        givenUp.insert(body)
+                    }
                 }
                 _ = try await store.leaveMarfa(confirming: unsent)
             case 9:

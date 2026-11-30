@@ -28,8 +28,7 @@ final class SliceStandIn: Sendable {
     func fail(_ failure: Failure, always: Bool = false) { state.withLock { $0.failure = failure; $0.always = always } }
 
     var calls: MarfaMemoStore.CopyCalls {
-        MarfaMemoStore.CopyCalls(sliceTier: { _ in self.tier }, fill: { _, _, tier in try self.fill(tier) },
-                                 release: { _, _ in 0 })
+        MarfaMemoStore.CopyCalls(sliceTier: { _ in self.tier }, fill: { _, _, tier in try self.fill(tier) })
     }
 
     private func fill(_ tier: MarfaPlace.Tier) throws {

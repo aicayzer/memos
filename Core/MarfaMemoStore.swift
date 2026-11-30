@@ -155,19 +155,17 @@ private final class RefreshGate: Sendable {
 /// queued there and sent by a drain, so everything works offline and nothing waits on the server.
 actor MarfaMemoStore: MemoStore, ImageStore {
     /// The copy's calls that need a server, or that a fake copy can't make: which tier its slice holds, filling it for
-    /// a tier, and releasing the writes blocked for a reason. Tests stand in for them here.
+    /// a tier. Tests stand in for them here.
     struct CopyCalls: Sendable {
         /// Nil until the copy is first filled.
         var sliceTier: @Sendable (WorkingCopy) async throws -> SliceTier?
         var fill: @Sendable (WorkingCopy, MarfaPlace, MarfaPlace.Tier) async throws -> Void
-        var release: @Sendable (WorkingCopy, BlockedReason) async throws -> UInt64
 
         static let copy = CopyCalls(
             sliceTier: { try await $0.status().sliceTier },
             fill: { copy, place, tier in
                 _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(tier.marfa), edgeTypes: place.sliceEdgeTypes)
-            },
-            release: { try await $0.queue.release(reason: $1) })
+            })
     }
 
     /// Where the memos are, which Settings can change while the store is open. Read from any context, so the
@@ -282,15 +280,16 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// applied none of the write and a fresh key can't apply it twice (`queue-and-verdicts/release-fresh-key`).
     private func releaseSpentKeys() async -> Bool {
         guard hasServer, !closed, let writes = try? await copy.queue.all() else { return false }
-        let spent = Set(writes.filter(Self.onSpentKey).map(\.id))
-        guard !spent.isSubset(of: releasedFromSpentKeys) else { return false }
-        releasedFromSpentKeys.formUnion(spent)
-        do {
-            return try await calls.release(copy, .keySpent) > 0
-        } catch {
-            problem = "Memos couldn't send changes to Marfa again: \(error.localizedDescription)"
-            return false
+        var released = false
+        for write in writes where Self.onSpentKey(write) && releasedFromSpentKeys.insert(write.id).inserted {
+            do {
+                if try await copy.queue.release(write.id) { released = true }
+            } catch {
+                releasedFromSpentKeys.remove(write.id)
+                problem = "Memos couldn't send changes to Marfa again: \(error.localizedDescription)"
+            }
         }
+        return released
     }
 
     private static func onSpentKey(_ write: QueuedWrite) -> Bool {
@@ -572,7 +571,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// Queues a new memo without its images.
     private func queueItem(_ markdown: String, favorite: Bool, createdAt: Date, id given: UUID?) async throws -> UUID {
         let created = MemoFile.canonicalDate(createdAt)
-        let id = given ?? UUID.v7(at: created)
+        let id = given ?? UUID.memoID(at: created)
         _ = try await copy.items.create(Draft(type: MarfaPlace.noteType, properties: Self.properties(markdown),
                                               tags: place.tags + (favorite ? [MarfaPlace.favoriteTag] : []),
                                               tier: place.marfaTier, id: id.marfaID, occurredAt: ItemDate.instant(created)))
@@ -775,7 +774,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         for write in writes where write.kind == .createItem || write.kind == .updateItem {
             guard let item = write.itemId, let body = body(of: write) else { continue }
             let text = TextRule.Queued(text: body, answer: answer(write.verdict), creates: write.kind == .createItem,
-                                       queuedAt: date(write.queuedAt), answeredAt: date(write.answeredAt))
+                                       seq: write.seq, answeredAfterSeq: write.answeredAfterSeq)
             if let index = texts.firstIndex(where: { $0.item == item }) { texts[index].texts.append(text) }
             else { texts.append((item, [text])) }
         }
@@ -1013,7 +1012,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 if case .refused(let refusal)? = carrier.verdict { cause = Self.cause(refusal, title: title) }
                 // The kept memo's ID comes from the write, so a write the queue let go of only after a relaunch is
                 // never kept twice.
-                let kept = UUID.v7(at: Self.date(carrier.queuedAt) ?? .distantPast, naming: carrier.id)
+                let kept = UUID(uuidString: ItemID.make(at: Self.date(carrier.queuedAt) ?? .distantPast, seed: carrier.id))!
                 do {
                     guard try await !holds(kept, queue: all) else {
                         keptTexts.insert(lost)
