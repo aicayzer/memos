@@ -83,14 +83,13 @@ struct SeededRandom: RandomNumberGenerator {
 /// again, or meets with a change of its own, whether it refuses or holds back new memos, and whether it can be
 /// reached. It keeps each conflicted copy's text, as Marfa keeps the copy, and every text it took.
 ///
-/// It also holds what the core holds and the fake copy doesn't: a later write to the same row waits for the pass in
-/// which the write ahead of it was held back, and goes in the next (`queue-and-verdicts/held-reason` and
-/// `answer-frees-follower`). The fake copy already holds a write behind one it sent without an answer, and one that
-/// depends on a held-back create, and refuses one that depends on a dead create.
+/// Behind a held-back edit it sends the later edit to the same row in the same pass, as the core does
+/// (`queue-and-verdicts/answer-frees-follower`). With the fake copy, it holds what the core holds
+/// (`held-behind-ahead`, `held-reason`): a write behind one sent without an answer, and one that depends on a
+/// held-back create; one that depends on a dead create is refused unsent.
 ///
-/// It doesn't model a write blocked on the credential or a spent key, which the core holds a later write behind on
-/// every pass, a merged answer, or a held-back or refused tag, move or delete. A write queued while a drain runs may
-/// wait one pass longer than the core holds it.
+/// It doesn't model a write blocked on the credential, which stops the drain and holds every write behind it, a
+/// write blocked on a spent key, a merged answer, or a held-back or refused tag, move or delete.
 final class MarfaServerDouble: Sendable {
     private struct State {
         var online = true
@@ -103,9 +102,6 @@ final class MarfaServerDouble: Sendable {
         var changedThere: Set<String> = []
         var conflictedCopies: [String] = []
         var taken: [String: [String]] = [:]
-        /// The writes it held back, and the later writes held behind one of them for that pass.
-        var heldBack: Set<String> = []
-        var heldBehind: Set<String> = []
     }
 
     /// The answers that hold an edit back until it is sent again: given up, or blocked for a reason only a release
@@ -138,17 +134,11 @@ final class MarfaServerDouble: Sendable {
     func verdict(_ write: QueuedWrite) -> Verdict? {
         state.withLock { state in
             guard state.online else { return nil }
-            // The fake copy names a write as ahead only while it is unanswered, so a write that follows a held one was
-            // queued before the hold.
-            if let ahead = write.follows, state.heldBack.contains(ahead), state.heldBehind.insert(write.id).inserted { return nil }
             if write.kind == .createItem, state.refusingCreates {
                 if let id = write.itemId { state.neverCreated.insert(id) }
                 return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The memo is not allowed.", trashed: false))
             }
-            if write.kind == .createItem, let held = state.holdingCreates {
-                state.heldBack.insert(write.id)
-                return held
-            }
+            if write.kind == .createItem, let held = state.holdingCreates { return held }
             let body = write.body["properties"]?.object?["body"]?.string
             guard write.kind == .updateItem, let id = write.itemId else {
                 if write.kind == .createItem, let id = write.itemId {
@@ -165,10 +155,7 @@ final class MarfaServerDouble: Sendable {
             if state.refusing.contains(id) {
                 return .refused(Refusal(reason: "invalid_properties", code: "invalid_properties", message: "The body is not allowed.", trashed: false))
             }
-            if let held = state.holding[id] {
-                state.heldBack.insert(write.id)
-                return held
-            }
+            if let held = state.holding[id] { return held }
             if state.changedThere.remove(id) != nil, let body {
                 state.conflictedCopies.append(body)
                 return .conflicted(siblingId: UUID.v7().marfaID, fields: ["body"])
