@@ -30,7 +30,6 @@
 		39ABE4C20FF2B7C72665348F /* SpotlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7970D35200D9E2932F36915 /* SpotlightTests.swift */; };
 		39B03FB1849A62068709063D /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = B6C33BE6E7B693C053C9A19E /* AppIcon.icon */; };
 		3A6964A9758C23E2DFA4225D /* StorageContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DB9AEF17B181EFDEEBFCB02 /* StorageContent.swift */; };
-		3EE55BD99864F7E28A93AD78 /* UUIDv7.swift in Sources */ = {isa = PBXBuildFile; fileRef = 978887C773385D4BC45357BA /* UUIDv7.swift */; };
 		404F1B7378EAAF151921087F /* SidebarInitialWidth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80104140CA2F4D6865F8DA64 /* SidebarInitialWidth.swift */; };
 		411771A8E826DD1B9EAFBF6E /* ShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E9B9255280795EB7565DB71 /* ShortcutTests.swift */; };
 		44300EA67958A93411D27606 /* AppIconDEV.icon in Resources */ = {isa = PBXBuildFile; fileRef = 70496F5B36747D845ED79F7F /* AppIconDEV.icon */; };
@@ -178,7 +177,6 @@
 		90580D16D27897966CB47F58 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		91C072E0DC6C352F550EF422 /* StorageSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageSettingsTests.swift; sourceTree = "<group>"; };
 		92EA905B164821C4F7D97061 /* OverlaySearchField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlaySearchField.swift; sourceTree = "<group>"; };
-		978887C773385D4BC45357BA /* UUIDv7.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UUIDv7.swift; sourceTree = "<group>"; };
 		99DE3FDE8424BB483007AFF2 /* ImageSchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageSchemeHandler.swift; sourceTree = "<group>"; };
 		A173D37EC0A86D02131CA004 /* HistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryTests.swift; sourceTree = "<group>"; };
 		A41E152B8026465FECFEBF72 /* MarfaPlaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarfaPlaceTests.swift; sourceTree = "<group>"; };
@@ -390,7 +388,6 @@
 				ED67DF72CB9F59C43C3D3A9B /* MemoFile.swift */,
 				84F15876092AE4444B4305FC /* MemoStore.swift */,
 				DA0E317454A6CBCA590C9BC8 /* TextRule.swift */,
-				978887C773385D4BC45357BA /* UUIDv7.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -696,7 +693,6 @@
 				908B23CEB7AC146457BB96FE /* StorageSettings.swift in Sources */,
 				5A6E0C8C3B1DAB520E213005 /* TextRule.swift in Sources */,
 				0AD4EC9238A7B8B581F051EF /* TopRow.swift in Sources */,
-				3EE55BD99864F7E28A93AD78 /* UUIDv7.swift in Sources */,
 				2E81B00444740180153A903E /* WindowBackdrop.swift in Sources */,
 				5384D403CEAB20B12E633A5A /* WindowChrome.swift in Sources */,
 				7BCA87FE55418A4CEAB9DB76 /* WindowReader.swift in Sources */,
@@ -1021,7 +1017,7 @@
 			repositoryURL = "https://github.com/withmarfa/marfa-swift";
 			requirement = {
 				kind = exactVersion;
-				version = 0.0.110;
+				version = 0.0.112;
 			};
 		};
 		AC47FC2628F0D739B99494C6 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {
