@@ -10,7 +10,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 - Scoped Conventional Commits, such as `feat(app):`, `fix(editor):` or `chore(ci):`. Present tense, lowercase, short.
 - Work on a feature branch and open a pull request. Never push to `main`. Merge only when CI is green, as a squash merge, and delete the branch.
 - A comment survives only if it carries a reason the code cannot show.
-- No absolute paths, machine names, account names or credentials in any file here.
+- No absolute paths, machine names, account names, credentials, personal tooling or private notes in any file here. This repository is public.
 - No legacy: no compatibility shims, deprecation aliases or historical schema migrations. Explicit conversion between the supported storage modes is a product feature. Removed means gone.
 - Releases are patch releases, features included. Propose a minor bump and agree it first, only for something that demands it: a change to the store format or to how the app is installed.
 - `project.yml` is the only place for the product name, display name and bundle identifier.
@@ -18,6 +18,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 
 ## Layout
 
+- `AGENTS.md` is the only instruction file. `CLAUDE.md` is a symlink to it, so every coding agent reads the same text; edit `AGENTS.md` and leave the link.
 - `project.yml` is the XcodeGen source. `Memos.xcodeproj` and the shared schemes are generated and committed for Xcode Cloud; regenerate and commit them together, because CI rejects differences.
 - `Core/` holds the memo model and the store. `App/` holds the rest of the app, with the icon under `App/Resources/`.
 - `Tests/` is the Swift Testing target and `UITests/` the XCTest UI target. `TestPlans/` holds the test plans, which `project.yml` wires into the schemes.
@@ -28,7 +29,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 
 - Debug builds are **Memos Dev**, with a visible DEV label, `App/Resources/AppIconDEV.icon` and their own bundle identity, URL scheme, preferences and store. Release builds keep the standard name and icon. Keep this configuration in `project.yml`.
 - Debug builds start with Always on top off; Release starts with it on. Debug global shortcuts are Control-Option-Command-B (toggle) and Control-Option-Command-M (new memo), so they do not collide with an installed copy.
-- Build and open the Debug app with `scripts/build_and_run.sh`. It refuses to rebuild a running preview, which may be in use, so check before quitting it.
+- Build and open the Debug app with `scripts/build_and_run.sh`. It refuses to rebuild a running preview, so check that nobody is using it before you quit it.
 - Never replace or quit the installed app to test. `scripts/screenshots.sh` prepares sample content for screenshots; it is not the isolated launcher.
 - Use disposable memos for UI checks.
 - The checkout builds without a signing team. Local signing is rendered into the ignored `Config/Local.xcconfig` by `scripts/render-local-signing.sh`, as [RELEASING.md](RELEASING.md) describes. Never commit signing identifiers or hand-edit generated configuration.
@@ -36,7 +37,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 ## Testing
 
 - A suite that opens a window carries the `.opensWindows` trait (`Tests/OpensWindows.swift`). It skips unless `MEMOS_WINDOW_TESTS=1`, so a local run of the `Unit` plan puts nothing on screen.
-- UI tests and window suites take over the screen, keyboard and clipboard. Run them only in an isolated GUI session on a machine nobody is using, never on an occupied workstation. UI tests fail at once unless `TEST_RUNNER_MEMOS_UI_TESTS=1` is set.
+- UI tests and window suites take over the screen, keyboard and clipboard. Run them only in an isolated GUI session on a machine nobody is using, never on an occupied workstation.
 - Unit tests do not prove window behavior; exercise changed focus, windows and shortcuts in a real session.
 - Public pull requests use hosted CI only; never attach a persistent personal runner.
 
@@ -58,7 +59,7 @@ This file governs every session in this repository. Commands, test plans and CI 
 
 ## Distribution
 
-- The app ships through TestFlight and the App Store with the Xcode Cloud Release workflow, triggered by `vX.Y.Z` tags on `main`. Use a manual archive only as a fallback, and keep Cloud's next build number above every uploaded build.
+- The app ships through TestFlight and the App Store with the Xcode Cloud Release workflow, triggered by `vX.Y.Z` tags on `main`. [RELEASING.md](RELEASING.md) has the steps. Use a manual archive only as a fallback.
 - There is no command line tool. Do not add one.
 - Do not restore a direct-app updater, TextPad code, document registration or transitional integration. Preserve existing library paths.
 - A release is complete only after processing, internal tester availability and an installed smoke check.

@@ -2,15 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-// Prose, design sources, personal records and ignore rules cannot change a
-// build, so a pull request that touches only these runs no check lanes. LICENSE
-// is not here: the editor build copies it into the app bundle.
+// Prose, agent environment settings and ignore rules cannot change a build, so
+// a pull request that touches only these runs no check lanes. LICENSE is not
+// here: the editor build copies it into the app bundle.
 export function needsBuild(paths) {
   const inert = (path) =>
     /^(README|AGENTS|CLAUDE|DEVELOPMENT|RELEASING)\.md$/.test(path) ||
     path === '.gitignore' ||
-    path.startsWith('marfa/') ||
-    path.startsWith('design/') ||
     path.startsWith('.codex/')
   return paths.length === 0 || paths.some((path) => !inert(path))
 }

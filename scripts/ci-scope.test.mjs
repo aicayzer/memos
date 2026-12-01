@@ -7,9 +7,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { needsBuild } from './ci-scope.mjs'
 
-test('prose, design, records and ignore rules need no build', () => {
-  assert.equal(needsBuild(['README.md', 'marfa/notes/a.md', '.gitignore']), false)
-  assert.equal(needsBuild(['DEVELOPMENT.md', 'design/icon.svg']), false)
+test('prose, agent environment settings and ignore rules need no build', () => {
+  assert.equal(needsBuild(['README.md', 'RELEASING.md', '.gitignore']), false)
+  assert.equal(needsBuild(['AGENTS.md', '.codex/environments/environment.toml']), false)
 })
 
 test('any source, workflow or script change keeps the lanes', () => {
