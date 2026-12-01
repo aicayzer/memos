@@ -50,7 +50,7 @@ Some tests read a working copy the real Marfa core left in a given state, and sk
 | `TEST_RUNNER_MEMOS_RESTORED_ACCEPTED_COPY` | The same restore, with the waiting edit accepted while the put-back stays held. | As above, then change the note's title through another client on version 1, so the server holds version 2 again, and drain without releasing. Export after that drain. |
 | `TEST_RUNNER_MEMOS_INSTANCE_COPY` | A create and an edit held for another instance (`instance_changed`) after the copy was filled from a replacement at the same address. | In `queue.test.ts`, the case that holds the writes queued against another instance once hydrated from the one now there. Export after the second hydration. |
 
-The `TEST_RUNNER_MEMOS_INSTANCE_COPY` test also reads three servers, which must stay up while it runs, so keep the conformance case waiting (for example, on a file the test run creates when it ends) instead of letting it stop its scripted servers:
+The `TEST_RUNNER_MEMOS_INSTANCE_COPY` test also reads three servers and their key; the servers must stay up while it runs, so keep the conformance case waiting (for example, on a file the test run creates when it ends) instead of letting it stop its scripted servers:
 
 - `TEST_RUNNER_MEMOS_REPLACEMENT_URL`: the case's own scripted server, the replacement instance the copy was filled from.
 - `TEST_RUNNER_MEMOS_OTHER_INSTANCE_URL`: a second scripted server with the same notes and event position under the previous instance's identity.

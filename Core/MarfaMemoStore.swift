@@ -814,8 +814,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         requestDrain()
     }
 
-    /// Why a conversion would leave text behind in the queue, or nil when it wouldn't: an edit Marfa won't hold that
-    /// couldn't be kept as a memo, or a text Marfa hasn't answered for a memo the copy no longer shows and the
+    /// Why a conversion would leave text behind in the queue, or nil when it wouldn't: an edit Marfa won't hold, or the
+    /// text a put-back hides, that couldn't be kept as a memo, or a text Marfa hasn't answered for a memo the copy no longer shows and the
     /// person didn't delete. A memo Marfa refused to create isn't: it is among the memos, with the newest text queued for it, as
     /// long as the queue keeps it.
     func textLeftBehind(exportedInstanceWrites: Set<QueuedWrite> = []) async throws -> StorageError? {
