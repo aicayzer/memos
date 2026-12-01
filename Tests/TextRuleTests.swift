@@ -145,6 +145,47 @@ import Testing
         #expect(bodies == ["independent pending", phase == "edited" ? "later edit" : "confirmed"].sorted())
     }
 
+    // The input is the same restore, but another app wrote the note after it, so the drain sent the waiting edit on
+    // a version the server held again and Marfa accepted it while the put-back stayed held. Keeping that edit fails
+    // once; the accepted write must outlive the failure, or nothing keeps its text on the next try.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEMOS_RESTORED_ACCEPTED_COPY"] != nil))
+    func aFailedKeepDoesNotForgetTheEditAPutBackHides() async throws {
+        let source = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MEMOS_RESTORED_ACCEPTED_COPY"]))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failures = Mutex(0)
+        let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, open: { place, _, cache in
+            let url = URL(fileURLWithPath: place.store)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: source, to: url)
+                let copy = try await WorkingCopy.open(store: url, server: nil)
+                let queue = try await copy.queue.all()
+                let putBack = try #require(queue.first { $0.verdict == .blocked(reason: .serverRestored) })
+                let hidden = try #require(queue.first { $0.id == putBack.follows })
+                try #require(hidden.verdict == .accepted && hidden.seq < putBack.seq)
+                await copy.close()
+            }
+            let store = try await MarfaMemoStore.open(place: place, server: nil, cache: cache)
+            await store.setKeepFailure {
+                let first = failures.withLock { count -> Bool in
+                    count += 1
+                    return count == 1
+                }
+                if first { throw CocoaError(.fileWriteUnknown) }
+            }
+            return store
+        })
+        _ = try await library.convertToMarfa(server: MarfaFixture.place().server)
+        // A move out that couldn't keep the edit stops, and the next one keeps it.
+        do { _ = try await library.convert(toMarkdown: false) } catch is StorageError {
+            _ = try await library.convert(toMarkdown: false)
+        }
+        #expect(failures.withLock { $0 } >= 1)
+        let bodies = try await library.list(matching: nil).map(\.markdown).sorted()
+        #expect(bodies == ["confirmed", "independent pending"])
+    }
+
     @Test func theQueueSaysWhichTextsThereDoesntHold() {
         typealias Q = TextRule.Queued
         func create(_ text: String, _ answer: TextRule.Answer) -> Q { Q(text: text, answer: answer, creates: true, seq: 1) }

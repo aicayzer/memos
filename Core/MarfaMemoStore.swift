@@ -201,6 +201,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var refreshPause: (@Sendable () async -> Void)?
     /// Nil in the app. A test throws from here to fail a count read.
     private var refreshCountFailure: (@Sendable () throws -> Void)?
+    /// Nil in the app. A test throws from here to fail keeping a lost edit as a memo.
+    private var keepFailure: (@Sendable () throws -> Void)?
     /// Nil in the app. Called once a superseded refresh is waiting. A caller hops before touching the store.
     private var refreshWaiting: (@Sendable () -> Void)?
     /// The newest refresh. An older one publishes nothing once this has moved on.
@@ -1135,6 +1137,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         let refusedCreates = await refusedCreates(in: writes)
         var problems: [String] = []
         var told: Set<String> = []
+        // A taken edit a put-back hides is found again only from its own write, so a memo whose keep failed keeps
+        // every write until the next try.
+        var unkept: Set<String> = []
         for (item, texts) in Self.texts(in: writes) where !fromOtherInstances.contains(item) {
             let unsent = TextRule.unsent(texts)
             let lostWrites = writes.filter { write in
@@ -1162,6 +1167,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 // never kept twice.
                 let kept = Self.keptID(for: carrier)
                 do {
+                    if let keepFailure { try keepFailure() }
                     guard try await !holds(kept, queue: all) else {
                         keptTexts.insert(lost)
                         continue
@@ -1186,6 +1192,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                     problems.append("\(cause), so your changes are in a new memo. Its images couldn't be added to Marfa: \(error.localizedDescription)")
                 }
             }
+            if !keptAll { unkept.insert(item) }
             // Withdrawing an edit while its reconstruction waits can remove the still-missing item's local row.
             guard keptAll, !unsent.reconstructing else { continue }
             // Withdrawing a held edit puts back the row Marfa holds, so it waits while the memo's newest text is
@@ -1196,7 +1203,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             })
         }
         // A drain since the read, such as the follow's own, leaves its answers for the next read.
-        _ = try? await copy.queue.forgetAnswered(ids: writes.map(\.id))
+        _ = try? await copy.queue.forgetAnswered(ids: writes.filter { $0.itemId.map(unkept.contains) != true }.map(\.id))
         await refreshUnsent()
         return (problems, told)
     }
@@ -1236,6 +1243,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// Sets the test failure for a count read. Nil in the app.
     func setRefreshCountFailure(_ failure: (@Sendable () throws -> Void)?) {
         refreshCountFailure = failure
+    }
+
+    /// Sets the test failure for keeping a lost edit. Nil in the app.
+    func setKeepFailure(_ failure: (@Sendable () throws -> Void)?) {
+        keepFailure = failure
     }
 
     /// Sets the test notice for a superseded refresh that is waiting. Nil in the app.
