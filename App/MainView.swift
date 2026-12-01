@@ -75,7 +75,19 @@ struct MainView: View {
             if let notSent = model.notSent {
                 Text(notSent).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
             }
+            if let words = model.current != nil ? model.unavailable ?? model.signInPrompt : nil {
+                Text(words).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
+            }
+            // With no memo to show, typing would be kept nowhere, so the editor gives way to the reason.
+            let noMemo = model.current == nil ? model.unavailable : nil
             EditorView(editor: model.editor)
+                .opacity(noMemo == nil ? 1 : 0)
+                .allowsHitTesting(noMemo == nil)
+                .overlay {
+                    if let noMemo {
+                        ContentUnavailableView("No Memos to Show", systemImage: "note.text", description: Text(noMemo))
+                    }
+                }
                 .overlay(alignment: .bottom) { bottomBar }
                 .overlay(alignment: .bottom) {
                     if let notice = model.editNotice {
