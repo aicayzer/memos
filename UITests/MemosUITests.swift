@@ -401,6 +401,8 @@ final class MemosUITests: XCTestCase {
 
     func testShortcutPillClearsAndRestoresTheDefault() throws {
         let app = try launchMemos().app
+        // The memo window comes forward as its editor loads, which would put it over Settings.
+        waitForEditorInput(app)
         app.typeKey(",", modifierFlags: .command)
         let settings = app.windows["com_apple_SwiftUI_Settings_window"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)

@@ -319,13 +319,13 @@ struct SettingsView: View {
             KeyRecorder(
                 label: shortcut.wrappedValue?.description,
                 conflict: nil,
+                onRestore: name.initialShortcut == nil ? nil : { restoreGlobal(name, into: shortcut) },
                 onRecord: { recordGlobal($0, for: name, into: shortcut) },
                 onClear: {
                     KeyboardShortcuts.setShortcut(nil, for: name)
                     shortcut.wrappedValue = nil
                     if !hasShortcut && !model.showInDock && !model.menuBarItem { model.menuBarItem = true }
-                },
-                onRestore: name.initialShortcut == nil ? nil : { restoreGlobal(name, into: shortcut) }
+                }
             )
         }
     }
@@ -372,7 +372,10 @@ struct SettingsView: View {
                     conflict: row.key.flatMap { Self.others(sharing: $0, with: row.shortcut, in: conflicts) },
                     recordsOnAppear: row.isAdded,
                     // A box being added is not the shortcut left empty, so it has no default to bring back.
-                    restorable: !row.isAdded && !row.shortcut.defaultKeys.isEmpty
+                    onRestore: row.isAdded || row.shortcut.defaultKeys.isEmpty ? nil : {
+                        adding = nil
+                        model.shortcuts.reset(row.shortcut)
+                    }
                 ) { event in
                     // The global hotkey takes its chord before the menu could, so no shortcut may share it.
                     guard let recorded = KeyCombo(event: event), recorded.isShortcut,
@@ -383,9 +386,6 @@ struct SettingsView: View {
                 } onClear: {
                     adding = nil
                     model.shortcuts.clear(row)
-                } onRestore: {
-                    adding = nil
-                    model.shortcuts.reset(row.shortcut)
                 } onCancel: {
                     adding = nil
                 }
