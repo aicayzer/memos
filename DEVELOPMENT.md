@@ -29,9 +29,7 @@ xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destinat
 
 Use `-testPlan Full` to include the window suites, which open windows on the screen.
 
-To test moving out after a server restore, set `TEST_RUNNER_MEMOS_RESTORED_COPY` to an exported synthetic working copy. Use Marfa's `conformance/src/suites/device/server-restored-live.test.ts` case for a refused edit that waits on a reconstruction create. Give its note and edit distinct `body` properties, then back up the device's SQLite file immediately after hydration, before releasing either write. The test opens a disposable copy and checks both Markdown bodies in the converted library.
-
-`TextInterleavingTests` replays seeded random sequences of edits, drains, refusals (of edits and of new memos), edits Marfa holds back until a release, the working copy draining by itself between two edits, deletions, archiving and changes in Marfa, moves and sign-outs against a stand-in server, and checks that every text typed on this Mac or in Marfa ends in a memo, in Marfa, or among the writes a sign-out showed and gave up. Each run prints its seed with the number of texts and how many were lost; the drain suite also prints how many writes Marfa held back, new memos it still holds back, memos another app archived and move outs that stopped. A failure names its seed and lists the steps; add the seed to the test's arguments to replay it. Background drains run between the steps, so a seed's steps can meet a different timing from run to run.
+`TextInterleavingTests` replays seeded random sequences of edits, drains, refusals (of edits and of new memos), edits Marfa holds back until a release, the working copy draining by itself between two edits, deletions, archiving and changes in Marfa, moves and sign-outs against a stand-in server, and checks that every text typed on this Mac or in Marfa ends in a memo, in Marfa, or among the writes a sign-out showed and gave up. Each run prints its seed with the number of texts and how many were lost; the drain suite also prints how many writes Marfa held back, new memos it still holds back, memos another app archived and move outs that stopped. A failure names its seed and lists the steps; add the seed to the test's arguments to replay it. `TEST_RUNNER_MEMOS_SEED_OFFSET` shifts both seed ranges, to run a batch the default ranges don't. Background drains run between the steps, so a seed's steps can meet a different timing from run to run.
 
 `MarfaLiveTests` has six tests. The first moves 20 memos and 2 images to a Marfa server and back. The second moves memos in again after changes on the Mac and in Marfa, with no copy of what Marfa held, and checks that each memo that differs is kept twice rather than written over. The third moves memos in again while the old copy still holds the text both last had, after another app touched every Markdown file, and checks that text, not file times, decides. The fourth moves memos to the feed, back, then into the library, where every memo takes a new ID. The fifth and sixth change the place with a write still queued, and check that the write is kept by the copy's hydration and reaches Marfa where it was written. Notes of the type already on the server show up as memos, so the tests check only their own memos and never change those notes. Each test deletes what it made. The suite runs only when the test runner passes a server address and key for a throwaway test instance, and skips otherwise:
 
@@ -40,6 +38,26 @@ TEST_RUNNER_MARFA_API_URL=SERVER_URL TEST_RUNNER_MARFA_API_KEY=API_KEY xcodebuil
 ```
 
 `MarfaLiveSignInTests` signs in through the device flow with exactly the scopes Memos asks for, then makes every kind of write Memos makes under that grant. It prints a code for the server's owner to approve in a browser, so it runs only when the runner also passes `TEST_RUNNER_MEMOS_LIVE_SIGN_IN=1`. The `Unit` plan stops a test after 120 seconds, so approve the code within about a minute and a half. Add `-only-testing:MemosTests/MarfaLiveSignInTests` to run it alone.
+
+### Tests that read real working copies
+
+Some tests read a working copy the real Marfa core left in a given state, and skip unless the runner names it. `xcodebuild` passes each `TEST_RUNNER_`-prefixed variable to the tests without the prefix, so `TEST_RUNNER_MEMOS_RESTORED_COPY` reaches them as `MEMOS_RESTORED_COPY`. Each test copies its input before opening it, so one file serves every run. To make an input, add a case to a disposable checkout of Marfa's `conformance/src/suites/device/` suite, run it in the `device` project against the released `marfa` and `marfa-server` binaries, and export the device's SQLite store with `VACUUM INTO` at the point named below. Give every note distinct `body` properties, so the test can tell the texts apart.
+
+| Variable | What it holds | How to make it |
+| --- | --- | --- |
+| `TEST_RUNNER_MEMOS_RESTORED_COPY` | A refused edit that waits on the create putting back a note the restored server lost. | In `server-restored-live.test.ts`, the case for a refused edit that waits on a reconstruction create. Export immediately after hydration, before releasing either write. |
+| `TEST_RUNNER_MEMOS_RESTORED_UPDATE_COPY` | An edit still waiting, numbered before the put-back edit (`properties_mode` `replace`) of the last confirmed body. | In `server-restored-live.test.ts`: create a note, catch up, take a backup image, send an edit with body `confirmed`, queue an edit with body `independent pending`, restore the image, catch up and hydrate. Export after hydration. |
+| `TEST_RUNNER_MEMOS_RESTORED_ACCEPTED_COPY` | The same restore, with the waiting edit accepted while the put-back stays held. | As above, then change the note's title through another client on version 1, so the server holds version 2 again, and drain without releasing. Export after that drain. |
+| `TEST_RUNNER_MEMOS_INSTANCE_COPY` | A create and an edit held for another instance (`instance_changed`) after the copy was filled from a replacement at the same address. | In `queue.test.ts`, the case that holds the writes queued against another instance once hydrated from the one now there. Export after the second hydration. |
+
+The `TEST_RUNNER_MEMOS_INSTANCE_COPY` test also reads three servers, which must stay up while it runs, so keep the conformance case waiting (for example, on a file the test run creates when it ends) instead of letting it stop its scripted servers:
+
+- `TEST_RUNNER_MEMOS_REPLACEMENT_URL`: the case's own scripted server, the replacement instance the copy was filled from.
+- `TEST_RUNNER_MEMOS_OTHER_INSTANCE_URL`: a second scripted server with the same notes and event position under the previous instance's identity.
+- `TEST_RUNNER_MEMOS_LATER_CURSOR_URL`: a third scripted server with the replacement's identity and the same notes at a later event position.
+- `TEST_RUNNER_MEMOS_INSTANCE_TEST_KEY`: the key the scripted servers accept, the harness's fixture key.
+
+The test checks that a move out refuses offline, against the other identity and at the later position, and copies the held drafts as local memos only after reading the replacement at the same position. Have the conformance case check afterwards that no server received a write.
 
 ### UI tests
 
