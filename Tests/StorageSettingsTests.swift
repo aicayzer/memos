@@ -21,6 +21,13 @@ import Testing
         StorageContent(status: storage(.marfa, place: place), marfa: marfa, ownerName: name, move: move, converting: move != nil)
     }
 
+    @Test(arguments: [StorageStatus.Mode.inside, .markdown, .marfa])
+    func theTrashShowsWhereTheAppHasOne(mode: StorageStatus.Mode) {
+        let content = StorageContent(status: Self.storage(mode), marfa: nil, ownerName: nil, move: nil, converting: false)
+        #expect(content.showsTrash == (mode != .markdown))
+        #expect(content.trashDeletes == (mode == .inside))
+    }
+
     // MARK: Not in Marfa
 
     @Test func insideMemosShowsOnlyTheChoiceAndAnUnavailableRecovery() {

@@ -98,7 +98,19 @@ actor ChangeableStore: MemoStore {
         return memos[index]
     }
 
-    func delete(_ id: Memo.ID) { memos.removeAll { $0.id == id } }
+    private var bin: [TrashedMemo] = []
+
+    func delete(_ id: Memo.ID) {
+        bin += memos.filter { $0.id == id }.map { TrashedMemo(memo: $0, trashedAt: .now) }
+        memos.removeAll { $0.id == id }
+    }
+
+    func trashed() -> [TrashedMemo] { bin }
+    func restore(_ id: Memo.ID) {
+        memos += bin.filter { $0.id == id }.map(\.memo)
+        bin.removeAll { $0.id == id }
+    }
+    func deletePermanently(_ id: Memo.ID) { bin.removeAll { $0.id == id } }
 
     /// What the other process did.
     func replace(_ id: Memo.ID, with markdown: String, favorite: Bool? = nil) {

@@ -48,6 +48,10 @@ struct StorageContent: Equatable {
     var place: Place?
     var moving: MarfaMoveProgress?
     var recoveryAvailable: Bool
+    /// Whether the app has a Trash to show. Markdown files go to the Mac's own.
+    var showsTrash: Bool
+    /// Whether a memo in that Trash can be destroyed from here, and goes by itself after a while.
+    var trashDeletes: Bool
     /// The picker is held while the storage is unknown or being changed.
     var choosable: Bool
 
@@ -59,6 +63,8 @@ struct StorageContent: Equatable {
         choice = move == nil ? mode : .marfa
         choosable = storage != nil && !converting && move == nil
         recoveryAvailable = storage?.recovery != nil
+        showsTrash = storage != nil && mode != .markdown && move == nil
+        trashDeletes = mode == .inside
         folder = storage?.markdown == true ? storage?.location.lastPathComponent : nil
         // A library moved out of Marfa keeps the sign-in until it is signed out, so the account stays reachable.
         let place = storage?.marfa ?? storage?.retiredMarfa

@@ -400,6 +400,52 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
+    /// The Trash is read from the server, which a fake copy can't stand in for.
+    @Test(.timeLimit(.minutes(2))) func aDeletedMemoIsListedInTheTrashAndRestored() async throws {
+        let url = try #require(LiveServer.url.flatMap(URL.init(string:)))
+        let server = try #require(try Server.fromEnvironment())
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-live-trash-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tag = "memos-live-\(UUID().uuidString.lowercased().prefix(8))"
+        let place = MarfaPlace(server: url.absoluteString, tier: .library, tags: [tag],
+                               store: root.appending(path: "copy/memos.marfa").path)
+        let store = try await MarfaMemoStore.open(place: place, server: server, cache: root.appending(path: "cache"))
+        var failure: (any Error)?
+        var made: Memo.ID?
+        do {
+            try await store.fill()
+            await store.start()
+            let memo = try await store.create(markdown: "# Into the Trash \(tag)\n")
+            made = memo.id
+            let sent: @Sendable () async -> Bool = { await store.status().unsent == 0 }
+            try await waitUntil(timeout: .seconds(60), sent)
+            try await store.delete(memo.id)
+            try await waitUntil(timeout: .seconds(60), sent)
+            #expect(try await !store.list(matching: nil).contains { $0.id == memo.id })
+
+            let trashed = try #require(try await store.trashed().first { $0.id == memo.id })
+            #expect(trashed.memo.markdown == memo.markdown)
+            #expect(abs(trashed.trashedAt.timeIntervalSinceNow) < 600)
+
+            try await store.restore(memo.id)
+            #expect(try await !store.trashed().contains { $0.id == memo.id })
+            try await waitUntil(timeout: .seconds(60)) {
+                guard await sent() else { return false }
+                return try await store.get(memo.id)?.markdown == memo.markdown
+            }
+            #expect(await store.status().problem == nil)
+        } catch {
+            failure = error
+        }
+        if let made {
+            try? await store.delete(made)
+            await store.requestDrain()
+            await store.drained()
+        }
+        await store.close()
+        if let failure { throw failure }
+    }
+
     private static func waitUntilSent(_ store: LibraryStore) async throws {
         try await waitUntil(timeout: .seconds(60)) {
             guard let marfa = await store.marfaStatus() else { return false }

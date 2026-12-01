@@ -34,6 +34,16 @@ import Testing
         #expect(history.forward() == c)
     }
 
+    @Test func removingAMemoBetweenTwoVisitsToAnotherLeavesOneStep() {
+        var history = History()
+        let a = UUID(), b = UUID(), c = UUID()
+        history.push(c); history.push(a); history.push(b); history.push(a)
+        history.remove(b)
+        #expect(history.back() == c)
+        #expect(history.forward() == a)
+        #expect(!history.canGoForward)
+    }
+
     @Test func pushingTheCurrentEntryAgainIsIgnored() {
         var history = History()
         let a = UUID()

@@ -31,7 +31,7 @@ enum Shortcut: String, CaseIterable, Identifiable {
         switch self {
         case .newMemo: "New Memo"
         case .duplicate: "Duplicate Memo"
-        case .delete: "Delete Memo"
+        case .delete: "Move to Trash"
         case .favorite: "Favorite or Unfavorite Memo"
         case .browse: "Browse Memos"
         case .back: "Go Back"

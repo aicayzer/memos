@@ -129,7 +129,7 @@ struct UnfavoriteMemoIntent: AppIntent {
 
 struct DeleteMemoIntent: AppIntent {
     static let title: LocalizedStringResource = "Delete Memo"
-    static let description = IntentDescription("Deletes a memo. There is no undo.")
+    static let description = IntentDescription("Moves a memo to the Trash.")
 
     @Parameter(title: "Memo") var memo: MemoEntity
 
@@ -141,8 +141,9 @@ struct DeleteMemoIntent: AppIntent {
         let store = LibraryStore.shared
         let found = try await MemoIntents.memo(memo, in: store)
         // The framework has no name for deleting, so the question carries it.
+        let removal = try await store.removal(of: found.id)
         try await requestConfirmation(
-            dialog: IntentDialog("Delete \u{201C}\(found.title)\u{201D}? This memo will be deleted permanently.")
+            dialog: IntentDialog("\(removal.question(found.title)) \(removal.explanation)")
         )
         try await store.delete(found.id)
         await ImageSweep.run(store: store, images: store)
