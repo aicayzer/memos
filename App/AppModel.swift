@@ -49,6 +49,13 @@ final class AppModel {
     var storageNotice: String?
     /// Why Marfa didn't accept the memo on screen, which stays on this Mac.
     var notSent: String?
+    /// Why the memos can't be read or saved now, shown in the window until they can.
+    var unavailable: String?
+    /// Asks for a sign-in in the window while memos still open and save, but go nowhere.
+    var signInPrompt: String? {
+        marfaStatus?.connection == .needsSignIn
+            ? "Sign in to Marfa again to send your changes. In Settings, open Storage and choose Sign In Again." : nil
+    }
     /// A refused typed edit, shown briefly at the foot of the memo instead of an alert.
     var editNotice: String?
     @ObservationIgnored private var editNoticeTimer: Task<Void, Never>?
@@ -395,21 +402,32 @@ final class AppModel {
         await refreshStorage()
         guard current == nil else { return }
         try? FileManager.default.removeItem(at: Self.shareFolder)
+        await showFirstMemo()
+        await ImageSweep.run(store: store, images: images, alsoKeeping: [current?.markdown].compactMap(\.self))
+    }
+
+    /// The memo opened last, else the newest, else a new one. A store that can't answer yet leaves the window
+    /// saying why, and the next store change tries again.
+    private func showFirstMemo() async {
         do {
             let memos = try await store.list(matching: nil)
+            guard current == nil else { return }
             let last = defaults.string(forKey: Self.lastMemoKey).flatMap(UUID.init(uuidString:))
             if let last, let memo = memos.first(where: { $0.id == last }) {
                 show(memo)
             } else if let memo = memos.first {
                 show(memo)
             } else {
-                show(try await store.create(markdown: ""))
+                let memo = try await store.create(markdown: "")
+                guard current == nil else { return }
+                show(memo)
                 editor.focus()
             }
+        } catch MemoStoreError.unavailable(let words) {
+            unavailable = words
         } catch {
             report(error)
         }
-        await ImageSweep.run(store: store, images: images, alsoKeeping: [current?.markdown].compactMap(\.self))
     }
 
     func open(_ id: Memo.ID, recording: Bool = true) async {
@@ -866,8 +884,9 @@ final class AppModel {
         await open(id, recording: false)
     }
 
+    /// `quietly` is for a save nobody asked for: a store that can't take it is told in the window, not in an alert.
     @discardableResult
-    func flush() async -> Bool {
+    func flush(quietly: Bool = false) async -> Bool {
         saveTask?.cancel()
         await saveTask?.value
         saveTask = nil
@@ -879,18 +898,22 @@ final class AppModel {
                     unsaved = live
                     self.current?.markdown = live
                 }
+            } catch MemoEditorError.notReady where quietly {
+                // A memo still loading holds nothing typed.
+                return false
             } catch {
                 report(error)
                 return false
             }
         }
-        return await save()
+        return await save(quietly: quietly)
     }
 
     private func show(_ memo: Memo, recording: Bool = true, keepingCaret: Bool = false) {
         if memo.id != current?.id, overlay == .find { dismissOverlay(restoringEditor: false) }
         if memo.id != current?.id { notSent = nil }
         current = memo
+        unavailable = nil
         Task { await refreshNotSent() }
         editor.documentID = String(describing: memo.id)
         savedMarkdown = memo.markdown
@@ -915,7 +938,7 @@ final class AppModel {
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            await save()
+            await save(quietly: true)
             // A later edit's task is the one to keep.
             if !Task.isCancelled { saveTask = nil }
         }
@@ -939,15 +962,20 @@ final class AppModel {
             await followRecreatedMemos()
             storeGeneration += 1
             await refreshNotSent()
-            guard let id = current?.id else { return }
+            guard let id = current?.id else {
+                // The window is still waiting for its first memo.
+                if unavailable != nil, !Task.isCancelled { await showFirstMemo() }
+                return
+            }
             // Flush against the loaded revision; a conflict keeps both versions before any reload.
-            guard await flush() else { return }
+            guard await flush(quietly: true) else { return }
             // A write that did not land keeps the text on screen; nothing is read over it.
             guard !Task.isCancelled, current?.id == id, unsaved == nil,
                   let expectedSource = current?.markdown else { return }
             do {
                 let fresh = try await store.get(id)
                 guard !Task.isCancelled, current?.id == id, unsaved == nil else { return }
+                unavailable = nil
                 guard let fresh else {
                     // Deleted elsewhere: the memo after it, or a new one.
                     let memo: Memo
@@ -962,6 +990,9 @@ final class AppModel {
                     current?.favorite = fresh.favorite
                     current?.updatedAt = fresh.updatedAt
                 }
+            } catch MemoStoreError.unavailable(let words) {
+                // The memo on screen stays; nothing is read over it.
+                unavailable = words
             } catch {
                 report(error)
             }
@@ -986,7 +1017,7 @@ final class AppModel {
     }
 
     @discardableResult
-    private func save() async -> Bool {
+    private func save(quietly: Bool) async -> Bool {
         guard let id = current?.id, let markdown = unsaved else { return true }
         unsaved = nil
         diagnostics.record(.command, operation: .save)
@@ -995,6 +1026,7 @@ final class AppModel {
             diagnostics.record(.saved, operation: .save)
             // A store that kept a newer text of its own leaves the baseline, so the next save can't write over it.
             if current?.id == id, saved.markdown == markdown { current?.updatedAt = saved.updatedAt; savedMarkdown = markdown }
+            unavailable = nil
             return true
         } catch StorageError.conflict {
             do {
@@ -1028,6 +1060,11 @@ final class AppModel {
         } catch {
             if unsaved == nil { unsaved = markdown }
             diagnostics.record(.saveFailed, operation: .save)
+            if case MemoStoreError.unavailable(let words) = error {
+                unavailable = words
+                // An autosave would otherwise raise an alert at every pause in typing.
+                if quietly { return false }
+            }
             report(error)
             return false
         }

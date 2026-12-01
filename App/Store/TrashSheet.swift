@@ -14,17 +14,21 @@ struct TrashSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Trash").font(.headline)
-            Group {
+            // A container that stays: with nothing inside, a group takes no room and the sheet folds around its title.
+            ZStack {
                 if let memos, !memos.isEmpty {
                     List(memos) { row($0) }
                 } else if memos != nil {
                     Text("The Trash is empty.").foregroundStyle(.secondary)
-                } else if problem == nil {
+                } else if let problem {
+                    ContentUnavailableView("Can’t Show the Trash", systemImage: "trash", description: Text(problem))
+                } else {
                     ProgressView().controlSize(.small)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let problem {
+            // Under a list that was read, such as a restore that failed.
+            if let problem, memos != nil {
                 Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled)
             }
             HStack {

@@ -161,6 +161,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         var sliceTier: @Sendable (WorkingCopy) async throws -> SliceTier?
         var fill: @Sendable (WorkingCopy, MarfaPlace, MarfaPlace.Tier) async throws -> Void
         var spentKeyCandidates: @Sendable (WorkingCopy) async throws -> [QueuedWrite] = { try await $0.queue.all() }
+        /// The wait after a failed fill. A test stands in so it needs no real time.
+        var wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
         /// One page of the memos Marfa holds in its Trash, which only the server can answer.
         var bin: @Sendable (WorkingCopy, String?) async throws -> BinPage = {
@@ -192,6 +194,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var releasedFromSpentKeys: Set<String> = []
     private var following: Task<Void, Never>?
     private var hydrating: Task<Void, Never>?
+    /// Holds the next fill back after one failed, so a fill that keeps failing never loops.
+    private var fillWait: Task<Void, Never>?
+    private var fillFailures = 0
     private var draining: Task<Void, Never>?
     private var drainAgain = false
     private var drainsHeld = false
@@ -272,6 +277,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         guard !closed else { return }
         closed = true
         hydrating?.cancel()
+        endFillWait()
         await draining?.value
         await beginTextMutation()
         endTextMutation()
@@ -371,7 +377,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if case .needsHydration = update.connection { hydrate() }
         if update.connection == .following, before.0 != .following {
             requestDrain()
-            if restoring { hydrate() }
+            if restoring {
+                endFillWait()
+                hydrate()
+            }
         }
         if case .parts(let parts) = update.reread, parts.queue {
             if await releaseSpentKeys() { requestDrain() }
@@ -380,20 +389,57 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if (connectionStatus, filling) != before || (!filling && !update.reread.isEmpty) { notify() }
     }
 
+    /// Fills the copy, unless a fill runs, waits after a failure, or the key was refused: asking again can't clear
+    /// that, so only a new sign-in, which opens the store again, does. The core can still ask for a hydration
+    /// after the refusal, so the store holds this itself.
     private func hydrate() {
-        guard hasServer, hydrating == nil, !closed else { return }
+        guard hasServer, hydrating == nil, fillWait == nil, !keyRefused, !closed, !frozen else { return }
         hydrating = Task {
+            var failed = false
+            var wait: Duration?
             do {
                 try await fillCopy(tier: place.tier)
+                fillFailures = 0
             } catch {
+                failed = true
                 marfaLog.error("hydration: \(error.localizedDescription, privacy: .public)")
+                if (error as? MarfaError)?.isKeyRefusal == true {
+                    keyRefused = true
+                } else {
+                    fillFailures += 1
+                    wait = Self.fillDelay(after: fillFailures)
+                }
             }
             hydrating = nil
+            if let wait { holdFills(for: wait) }
             if restoring, await sliceIsRight() {
                 restoring = false
                 notify()
+            } else if failed {
+                notify()
             }
         }
+    }
+
+    /// One second, doubling with each failure in a row, up to five minutes.
+    static func fillDelay(after failures: Int) -> Duration {
+        min(.seconds(1 << min(max(failures, 1) - 1, 9)), .seconds(300))
+    }
+
+    private func holdFills(for delay: Duration) {
+        guard !closed else { return }
+        let wait = calls.wait
+        fillWait = Task {
+            do { try await wait(delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            fillWait = nil
+            if case .needsHydration = connection { hydrate() } else if restoring { hydrate() }
+        }
+    }
+
+    private func endFillWait() {
+        fillWait?.cancel()
+        fillWait = nil
     }
 
     /// Whether the copy holds the place's tier. The core writes the tier in the step that clears the slice, so after a
@@ -418,6 +464,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// Fills the copy for the place now, when it holds another tier, and says why when it can't.
     func repair() async throws {
         try writable()
+        // The person asks, so a wait after a failure doesn't hold this try back.
+        endFillWait()
         await restore()
         await hydrating?.value
         guard restoring else { return }
@@ -426,7 +474,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .needsSignIn: "Sign in to Marfa again."
         case .following, .connecting, .stopped: "Memos couldn't get your \(place.tier.rawValue) from Marfa."
         }
-        throw StorageError.invalid("\(words) It tries again when Marfa answers.")
+        let tail = connectionStatus == .needsSignIn ? "" : " It tries again when Marfa answers."
+        throw StorageError.invalid(words + tail)
     }
 
     /// Fills the copy from the server before a conversion brings memos in, so it knows which memos Marfa
@@ -440,7 +489,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         } catch let error as MarfaError where error.isKeyRefusal {
             throw StorageError.invalid("Marfa didn't accept the sign-in. Sign in again, then move your memos. Storage has not changed.")
         } catch {
-            throw StorageError.invalid("Memos needs to reach Marfa once to move your memos there, and couldn't: \(error.localizedDescription) Storage has not changed.")
+            throw StorageError.invalid("Memos needs to reach Marfa once to move your memos there, and couldn't\(Self.reason(error)) Storage has not changed.")
         }
     }
 
@@ -471,26 +520,60 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if let words { throw StorageError.invalid("\(words) Nothing has changed.") }
         do {
             try await fillCopy(tier: tier)
+            fillFailures = 0
+            endFillWait()
         } catch {
+            let refused = (error as? MarfaError)?.isKeyRefusal == true
+            if refused { keyRefused = true }
             let started = !(await sliceIsRight())
             if started {
                 restoring = true
+                endFillWait()
                 hydrate()
-                notify()
             }
+            if started || refused { notify() }
             let tail = started
                 ? " Memos is getting your \(place.tier.rawValue) again, and shows its memos when that finishes."
                 : " Nothing has changed."
-            if let error = error as? MarfaError, error.isKeyRefusal {
+            if refused {
                 throw StorageError.invalid("Marfa didn't accept the sign-in. Sign in again to change where memos are kept.\(tail)")
             }
-            throw StorageError.invalid("Memos couldn't get the \(tier.rawValue) from Marfa: \(error.localizedDescription)\(tail)")
+            throw StorageError.invalid("Memos couldn't get the \(tier.rawValue) from Marfa\(Self.reason(error))\(tail)")
         }
     }
 
     // A full hydration can adopt a replacement instance. Keep it outside every read-and-recover operation.
     private func fillCopy(tier: MarfaPlace.Tier) async throws {
         try await withWritableText { try await calls.fill(copy, place, tier) }
+    }
+
+    // MARK: A copy that can't answer
+
+    /// Why a copy can't be read or written now, and what the person can do. A copy never filled, one still filling
+    /// and one whose key Marfa refused all answer nothing.
+    private var unreadable: MemoStoreError {
+        let words = switch connectionStatus {
+        case .needsSignIn: "Sign in to Marfa again to see and save your memos. In Settings, open Storage and choose Sign In Again."
+        case .offline: "Memos can't reach Marfa to get your memos. It tries again when you're online."
+        case .following, .connecting, .stopped:
+            fillFailures > 0 ? "Memos couldn't get your memos from Marfa. It will try again."
+                : "Memos is still getting your memos from Marfa. Try again in a moment."
+        }
+        return .unavailable(words)
+    }
+
+    /// The core's own words for a copy that can't answer mean nothing to a person, so they are replaced here.
+    private func readable<T>(_ operation: () async throws -> T) async throws -> T {
+        do { return try await operation() }
+        catch MarfaError.hydrationIncomplete { throw unreadable }
+    }
+
+    /// The end of a sentence about a failed fill: the error's own words, except where they speak of the copy.
+    private static func reason(_ error: any Error) -> String {
+        switch error as? MarfaError {
+        case .hydrationIncomplete?, .copyExpired?, .streamIncomplete?: "."
+        default: ": \(error.localizedDescription)"
+        }
     }
 
     // MARK: Reads
@@ -590,10 +673,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     private func memos() async throws -> (rows: [Memo], completeness: Completeness) {
-        let rows = try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], tier: place.marfaTier))
+        let rows = try await readable { try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], tier: place.marfaTier)) }
         let memos = rows.rows.filter(isMemo).compactMap(memo(of:))
         let shown = Set(memos.map(\.id))
         let refused = try await refusedMemos().values.map(\.memo).filter { !shown.contains($0.id) }
+        // Nothing from a copy still filling says nothing about what Marfa holds, so it isn't shown as a library with
+        // no memos, which the window would answer with a new one.
+        if memos.isEmpty, refused.isEmpty, rows.completeness == .partial { throw unreadable }
         return (memos + refused, rows.completeness)
     }
 
@@ -602,12 +688,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     private func held(_ id: Memo.ID) async throws -> Item? {
-        do {
-            guard let item = try await copy.items.get(id.marfaID), isMemo(item) else { return nil }
-            return item
-        } catch MarfaError.hydrationIncomplete {
-            throw StorageError.invalid("Memos is still getting your memos from Marfa. Try again in a moment.")
-        }
+        guard let item = try await readable({ try await copy.items.get(id.marfaID) }), isMemo(item) else { return nil }
+        return item
     }
 
     private func memo(of item: Item) -> Memo? {
@@ -785,8 +867,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     /// A delete still on its way shows only in the copy; every other is read from Marfa, so listing needs it.
     func trashed() async throws -> [TrashedMemo] {
-        var items = try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], states: [.trashed], tier: place.marfaTier)).rows
+        let signIn = StorageError.invalid("Sign in to Marfa again to see the Trash. Choose Done, then Sign In Again.")
+        let offline = StorageError.invalid("Memos can't reach the Trash right now. Try again when you're online.")
+        let unread = StorageError.invalid("Memos couldn't get the Trash from Marfa. Try again in a moment.")
+        if connectionStatus == .needsSignIn { throw signIn }
+        var items: [Item]
         do {
+            items = try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], states: [.trashed], tier: place.marfaTier)).rows
             var cursor: String?
             repeat {
                 let page = try await calls.bin(copy, cursor)
@@ -794,10 +881,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 cursor = page.nextCursor
             } while cursor != nil
         } catch let error as MarfaError where error.isKeyRefusal {
-            throw StorageError.invalid("Sign in again to see the Trash.")
+            throw signIn
         } catch {
             marfaLog.error("trash: \(error.localizedDescription, privacy: .public)")
-            throw StorageError.invalid("Memos can't reach the Trash right now. Try again when you're online.")
+            if (error as? MarfaError)?.isOffline == true || connectionStatus == .offline { throw offline }
+            // The refusal of the key may have arrived while the Trash was being read.
+            throw connectionStatus == .needsSignIn ? signIn : unread
         }
         // Marfa lists a memo until it has taken the restore.
         let restoring = Set(try await queued().filter { $0.kind == .restoreItem && Self.answer($0.verdict) == .unanswered }
@@ -847,7 +936,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         await beginTextMutation()
         defer { endTextMutation() }
         try writable()
-        return try await operation()
+        return try await readable(operation)
     }
 
     /// Writes are refused while a conversion reads the memos, and nothing is sent: the follow is let go, since a
@@ -855,6 +944,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     /// keep becomes a new memo before the read, so what the conversion copies is everything the copy holds.
     func freeze() async {
         frozen = true
+        endFillWait()
         following?.cancel()
         await following?.value
         following = nil

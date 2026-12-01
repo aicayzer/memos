@@ -43,6 +43,153 @@ final class SliceStandIn: Sendable {
     }
 }
 
+/// A copy that fails to fill, or can't answer.
+@Suite struct MarfaFillTests {
+    /// Stands in for the server's answer to a fill and for the clock between fills.
+    private final class Fills: Sendable {
+        private struct State {
+            var failure: MarfaError?
+            var count = 0
+            var delays: [Duration] = []
+            var held: [CheckedContinuation<Void, Never>] = []
+            var tier: SliceTier?
+        }
+
+        private let state: Mutex<State>
+
+        init(failure: MarfaError, tier: SliceTier? = nil) { state = Mutex(State(failure: failure, tier: tier)) }
+
+        var count: Int { state.withLock { $0.count } }
+        var delays: [Duration] { state.withLock { $0.delays } }
+        func succeed() { state.withLock { $0.failure = nil } }
+
+        /// Ends the wait under way.
+        func tick() {
+            let held = state.withLock { state in
+                defer { state.held = [] }
+                return state.held
+            }
+            for wait in held { wait.resume() }
+        }
+
+        var calls: MarfaMemoStore.CopyCalls {
+            var calls = MarfaMemoStore.CopyCalls(sliceTier: { _ in self.state.withLock { $0.tier } }, fill: { _, _, tier in
+                try self.state.withLock { state in
+                    state.count += 1
+                    if let failure = state.failure { throw failure }
+                    state.tier = SliceTier(tier.marfa)
+                }
+            })
+            calls.wait = { delay in
+                await withCheckedContinuation { wait in
+                    self.state.withLock {
+                        $0.delays.append(delay)
+                        $0.held.append(wait)
+                    }
+                }
+                try Task.checkCancellation()
+            }
+            return calls
+        }
+    }
+
+    private static let refusedKey = MarfaError.copyExpired(reason: "credential_ended", message: "ended", server: nil)
+
+    /// The core can ask for a hydration again after it refused the key, as often as the store answers.
+    private func askForFills(_ fake: FakeCopy, times: Int = 20) async throws {
+        for turn in 0..<times {
+            fake.sendUpdate(CopyUpdate(reread: .everything, connection: turn.isMultiple(of: 2) ? .needsHydration(nil) : .connecting))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFillRefusedForItsKeyIsNotTriedAgainUntilMarfaTakesTheKey() async throws {
+        let fills = Fills(failure: Self.refusedKey)
+        let (store, fake, cache) = try await MarfaFixture.store(calls: fills.calls)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        try await askForFills(fake)
+        #expect(fills.count == 1)
+        #expect(fills.delays.isEmpty)
+        #expect(await store.status().connection == .needsSignIn)
+
+        fills.succeed()
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        try await waitUntil { await store.status().connection == .following }
+        try await askForFills(fake, times: 1)
+        try await waitUntil { fills.count == 2 }
+        await store.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFillThatFailsWaitsLongerEachTimeBeforeTheNext() async throws {
+        let fills = Fills(failure: MarfaFixture.offline)
+        let (store, fake, cache) = try await MarfaFixture.store(calls: fills.calls)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        for attempt in 1...3 {
+            try await askForFills(fake)
+            try await waitUntil { fills.delays.count == attempt }
+            #expect(fills.count == attempt)
+            // The last update asked for no hydration, so the wait's end finds the one still owed.
+            fake.sendUpdate(CopyUpdate(reread: .everything, connection: .needsHydration(nil)))
+            try await Task.sleep(for: .milliseconds(20))
+            if attempt == 3 { fills.succeed() }
+            fills.tick()
+        }
+        try await waitUntil { fills.count == 4 }
+        #expect(fills.delays == [.seconds(1), .seconds(2), .seconds(4)])
+        await store.close()
+        fills.tick()
+    }
+
+    @Test func theWaitBetweenFillsStopsGrowing() {
+        #expect(MarfaMemoStore.fillDelay(after: 1) == .seconds(1))
+        #expect(MarfaMemoStore.fillDelay(after: 9) == .seconds(256))
+        #expect(MarfaMemoStore.fillDelay(after: 10) == .seconds(300))
+        #expect(MarfaMemoStore.fillDelay(after: 10_000) == .seconds(300))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func signingInOpensTheStoreAgainAndFillsTheCopy() async throws {
+        let fills = Fills(failure: Self.refusedKey, tier: .feed)
+        let noteType = try await MarfaFixture.noteType()
+        let root = try temporaryFolder()
+        defer { discard(root) }
+        let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, open: { place, _, cache in
+            let store = try MarfaMemoStore(copy: WorkingCopy.fake(items: [], itemTypes: [noteType]).copy, place: place,
+                                           cache: cache, hasServer: true, calls: fills.calls)
+            await store.start()
+            return store
+        })
+        _ = try await library.convertToMarfa(server: "https://marfa.invalid")
+        // The copy holds another tier than the place's, so the store fills it, and the key is refused.
+        await library.signedIn()
+        try await waitUntil { await library.marfaStatus()?.connection == .needsSignIn }
+        let refused = fills.count
+
+        fills.succeed()
+        await library.signedIn()
+        try await waitUntil { await library.marfaStatus()?.restoring == nil && fills.count == refused + 1 }
+        #expect(await library.marfaStatus()?.connection != .needsSignIn)
+    }
+
+    @Test func aCopyThatCantAnswerSaysToSignInAndNeverSpeaksOfItself() async throws {
+        let root = try temporaryFolder()
+        defer { discard(root) }
+        var place = MarfaFixture.place()
+        place.store = root.appending(path: "memos.marfa").path
+        // A real copy with no sign-in.
+        let store = try await MarfaMemoStore.open(place: place, server: nil, cache: root.appending(path: "cache"))
+        await store.start()
+        await #expect { _ = try await store.trashed() } throws: {
+            let words = $0.localizedDescription
+            return words.contains("Sign in to Marfa again") && !words.contains("working copy")
+                && !words.contains("hydrat") && !words.contains("online")
+        }
+        await store.close()
+    }
+}
+
 /// Changing the place and the tags for new memos while the memos are in Marfa.
 @Suite struct MarfaPlaceTests {
     private static let server = "https://marfa.invalid"

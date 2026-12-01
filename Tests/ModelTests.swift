@@ -15,6 +15,70 @@ import Testing
         return (model, store, editor)
     }
 
+    /// A store that refuses to answer until it is back.
+    private actor AwayStore: MemoStore {
+        private var away: Bool
+        private let memos: ChangeableStore
+
+        init(_ memos: ChangeableStore, away: Bool) {
+            self.memos = memos
+            self.away = away
+        }
+
+        func set(away: Bool) { self.away = away }
+
+        private func here() throws -> ChangeableStore {
+            if away { throw MemoStoreError.unavailable("Sign in.") }
+            return memos
+        }
+
+        func list(matching query: String?) async throws -> [Memo] { try await here().list(matching: query) }
+        func get(_ id: Memo.ID) async throws -> Memo? { try await here().get(id) }
+        func create(markdown: String) async throws -> Memo { try await here().create(markdown: markdown) }
+        func update(_ id: Memo.ID, markdown: String) async throws -> Memo { try await here().update(id, markdown: markdown) }
+        func setFavorite(_ id: Memo.ID, _ favorite: Bool) async throws -> Memo { try await here().setFavorite(id, favorite) }
+        func delete(_ id: Memo.ID) async throws { try await here().delete(id) }
+        func trashed() async throws -> [TrashedMemo] { try await here().trashed() }
+        func restore(_ id: Memo.ID) async throws { try await here().restore(id) }
+        func deletePermanently(_ id: Memo.ID) async throws { try await here().deletePermanently(id) }
+    }
+
+    @Test func aStoreThatCantAnswerIsToldInTheWindowAndTypedTextIsSavedOnceItCan() async throws {
+        let memos = ChangeableStore([Memo(id: UUID(), markdown: "Kept", favorite: false, createdAt: .now, updatedAt: .now)])
+        let store = AwayStore(memos, away: true)
+        let defaults = UserDefaults(suiteName: "model-away-tests")!
+        defaults.removePersistentDomain(forName: "model-away-tests")
+        let editor = FakeEditor()
+        var alerts = 0
+        let model = AppModel(store: store, images: FakeImageStore(), defaults: defaults, editor: editor,
+                             presentError: { _ in alerts += 1 })
+        await model.start()
+        #expect(model.current == nil)
+        #expect(model.unavailable == "Sign in.")
+
+        await store.set(away: false)
+        model.storeChanged()
+        await model.settle()
+        #expect(model.current?.markdown == "Kept")
+        #expect(model.unavailable == nil)
+
+        await store.set(away: true)
+        editor.type("Kept and typed")
+        await model.settle()
+        #expect(model.unavailable == "Sign in.")
+        #expect(editor.text == "Kept and typed")
+        #expect(alerts == 0)
+        // Closing or quitting says why it can't, rather than losing the text.
+        #expect(await model.flush() == false)
+        #expect(alerts == 1)
+
+        await store.set(away: false)
+        model.storeChanged()
+        await model.settle()
+        #expect(await memos.list(matching: nil).map(\.markdown) == ["Kept and typed"])
+        #expect(model.unavailable == nil)
+    }
+
     @Test func browseSelectionsAndNavigationDoNotRestoreTheOutgoingEditor() async {
         let (model, _, _) = await model("Existing memo")
         let rows = await model.browseItems("")
