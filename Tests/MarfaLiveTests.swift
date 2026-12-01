@@ -329,7 +329,7 @@ struct MarfaLiveTests {
         do {
             _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(.library), edgeTypes: place.sliceEdgeTypes)
             // Nothing holds the copy's updates, so nothing sends the write until the drain below.
-            let id = UUID.v7()
+            let id = UUID.memoID()
             let text = "# Written before the place changed\n"
             _ = try await copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string(text)], tags: [tag],
                                                   tier: .library, id: id.marfaID))

@@ -142,7 +142,7 @@ final class OutcomeBox: Sendable {
     @Test func withNoRecordOfMarfaEveryDifferentMemoIsKeptTwiceAndItsOwnNotesStay() async throws {
         let past = Self.date(0)
         let future = Date.now.addingTimeInterval(86_400)
-        func mac(_ body: String, favorite: Bool = false, id: UUID = .v7(), at updated: Date) -> Memo {
+        func mac(_ body: String, favorite: Bool = false, id: UUID = .memoID(), at updated: Date) -> Memo {
             Memo(id: id, markdown: body, favorite: favorite, createdAt: past, updatedAt: MemoFile.canonicalDate(updated))
         }
         let edited = mac("Edited on this Mac, later\n", at: future)
@@ -158,7 +158,7 @@ final class OutcomeBox: Sendable {
             for draft in seeds { _ = try await store.copy.items.create(draft) }
             for (body, tags) in [("Only in Marfa\n", [String]()), ("Made by another app\n", ["reading"])] {
                 _ = try await store.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string(body)], tags: tags,
-                                                            tier: .library, id: UUID.v7().marfaID))
+                                                            tier: .library, id: ItemID.make()))
             }
         })
         defer { try? FileManager.default.removeItem(at: root) }
@@ -319,7 +319,7 @@ final class OutcomeBox: Sendable {
         let file = root.appending(path: "store.json")
         // Another process writes the library while the move runs, so the move refuses to switch.
         let store = LibraryStore(fileURL: file, fill: { _ in
-            try MemoFile.encode([Memo(id: .v7(), markdown: "Written elsewhere\n", favorite: false, createdAt: .now, updatedAt: .now)])
+            try MemoFile.encode([Memo(id: .memoID(), markdown: "Written elsewhere\n", favorite: false, createdAt: .now, updatedAt: .now)])
                 .write(to: file, options: .atomic)
         })
         await #expect {
@@ -481,12 +481,12 @@ final class OutcomeBox: Sendable {
 
     /// A library in Marfa over `fake`, with one memo Marfa took, `Seeded`, and an edit to it, `Typed here`, that
     /// Marfa answered `held`.
-    private func libraryWithAHeldEdit(_ held: Verdict, root: URL, calls: MarfaMemoStore.CopyCalls = .copy) async throws
+    private func libraryWithAHeldEdit(_ held: Verdict, root: URL) async throws
         -> (LibraryStore, MarfaMemoStore, FakeCopy, Memo.ID) {
         let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
         fake.verdict = { write in write.kind == .updateItem ? held : .accepted }
         let store = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
-            try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true, calls: calls)
+            try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
         })
         _ = try await store.convertToMarfa(server: Self.server)
         let marfa = try #require(try await store.marfaStore())
@@ -543,10 +543,8 @@ final class OutcomeBox: Sendable {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-spent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let released = Releases()
-        let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .keySpent), root: root,
-                                                                       calls: MarfaFixture.releasing(into: released))
-        #expect(released.reasons == [.keySpent])
+        let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .keySpent), root: root)
+        #expect(fake.writes.last { $0.kind == .updateItem }?.verdict == .blocked(reason: .keySpent))
         _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
         await marfa.requestDrain()
         await marfa.drained()
@@ -750,7 +748,7 @@ final class OutcomeBox: Sendable {
         defer { try? FileManager.default.removeItem(at: root) }
         let older = Memo(id: UUID(), markdown: "Open when the memos move\n", favorite: false,
                          createdAt: .now.addingTimeInterval(-600), updatedAt: .now)
-        let newer = Memo(id: .v7(), markdown: "Already a version 7 ID\n", favorite: false,
+        let newer = Memo(id: .memoID(), markdown: "Already a version 7 ID\n", favorite: false,
                          createdAt: .now.addingTimeInterval(-60), updatedAt: .now.addingTimeInterval(-30))
         #expect(!older.id.isVersion7)
         try MemoFile.encode([older, newer]).write(to: root.appending(path: "store.json"))

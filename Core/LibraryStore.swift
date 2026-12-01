@@ -612,7 +612,7 @@ actor LibraryStore: MemoStore, ImageStore {
         return try locked {
             let location = try active()
             let now = Self.milliseconds(.now)
-            let memo = Memo(id: .v7(at: now), markdown: markdown, favorite: false, createdAt: now, updatedAt: now)
+            let memo = Memo(id: .memoID(at: now), markdown: markdown, favorite: false, createdAt: now, updatedAt: now)
             try insert(memo, at: location)
             observed[memo.id] = markdown
             return memo
@@ -708,7 +708,8 @@ actor LibraryStore: MemoStore, ImageStore {
         await store.freeze()
         recreated.merge(await store.takeRecreated()) { $1 }
         do {
-            let memos = try await store.allMemos()
+            let exported = try await store.localExport()
+            let memos = exported.memos
             var images: [String: Data] = [:]
             for memo in memos {
                 for path in ImageReference.references(in: memo.markdown) where images[path] == nil {
@@ -716,7 +717,7 @@ actor LibraryStore: MemoStore, ImageStore {
                 }
             }
             // Text Marfa answered without keeping since the freeze would be left in the retired copy.
-            if let left = try await store.textLeftBehind() { throw left }
+            if let left = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites) { throw left }
             let status = try locked {
                 guard try committed().marfa == place else { throw StorageError.changedDuringConversion }
                 return try writeGeneration(memos, images: Set(images.keys), read: { images[$0]! }, toMarkdown: enabled, parent: parent,
@@ -877,7 +878,7 @@ actor LibraryStore: MemoStore, ImageStore {
             let resource = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
             let match = previous[url.lastPathComponent] ?? previous.values.first { $0.resource == resource && resource != 0 }
             let created = match?.createdAt ?? (attributes[.creationDate] as? Date ?? .now)
-            let fallback = Memo(id: match?.id ?? .v7(at: created), markdown: "", favorite: false, createdAt: Self.milliseconds(created), updatedAt: Self.milliseconds(attributes[.modificationDate] as? Date ?? created))
+            let fallback = Memo(id: match?.id ?? .memoID(at: created), markdown: "", favorite: false, createdAt: Self.milliseconds(created), updatedAt: Self.milliseconds(attributes[.modificationDate] as? Date ?? created))
             let bytes = try Data(contentsOf: url)
             var memo = try MarkdownDocument.decode(bytes, fallback: fallback)
             memo.updatedAt = max(memo.updatedAt, fallback.updatedAt)
