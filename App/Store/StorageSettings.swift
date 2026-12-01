@@ -136,9 +136,10 @@ extension AppModel {
         guard !convertingStorage, let library = store as? LibraryStore, let old = storageStatus?.marfa?.tier, old != tier else { return }
         convertingStorage = true
         defer { convertingStorage = false }
-        guard await flush() else { return }
         storageError = nil
         storageNotice = nil
+        // After the reset, so a notice the save gives, such as an edit kept apart, stays.
+        guard await flush() else { return }
         do {
             storageStatus = try await library.setPlace(tier)
             await followPlace(from: old, to: tier)

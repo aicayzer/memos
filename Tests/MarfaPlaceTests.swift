@@ -350,6 +350,29 @@ final class SliceStandIn: Sendable {
         #expect(model.storageNotice == nil)
     }
 
+    /// The save before the change can keep an edit apart; its notice outlasts the change.
+    @MainActor @Test func aNoticeFromTheSaveBeforeAPlaceChangeStays() async throws {
+        let (store, root) = try await library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, editor, defaults, suite) = try model(store)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memo = try await store.create(markdown: "In the library\n")
+        await model.start()
+        let copy = try #require(try await store.marfaStore()).copy
+        let held = try #require(try await copy.items.get(memo.id.marfaID))
+        _ = try await copy.items.update(memo.id.marfaID, Edit(properties: ["body": .string("Changed in another app\n")], baseVersion: held.version))
+        editor.typeWithoutReporting("Changed here\n")
+
+        await model.setMarfaPlace(.feed)
+        #expect(model.storageError == nil)
+        #expect(model.storageNotice == "This memo changed elsewhere. Your edits are in a separate memo; the external version is unchanged.")
+        #expect(try await body(memo.id, in: store) == "Changed in another app\n")
+        let kept = try #require(try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], tier: .library)).rows
+            .first { $0.properties["body"]?.string == "Changed here\n" })
+        #expect(kept.id != memo.id.marfaID)
+        #expect(model.current.map { $0.id.marfaID } != kept.id)
+    }
+
     /// Text typed while the place changes never reached the store, so it becomes a memo of the new place, and the
     /// notice says where each text is.
     @MainActor @Test func textTypedWhileThePlaceChangesBecomesAMemoOfTheNewPlace() async throws {
