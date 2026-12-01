@@ -7,6 +7,12 @@ name: CI
 # A draft runs the quick lane only and reports as `Draft CI`, so the required
 # `CI result` stays pending until the pull request is ready. App, UI and the
 # Release build run on hosted macOS workers, side by side, after Editor.
+#
+# A run that Dependabot starts is held: every job is skipped and the required
+# `CI result` stays expected, so nothing merges. To run it, start a run yourself:
+# `gh pr ready --undo <n> && gh pr ready <n>`, or push a commit to the branch.
+# Rerunning a held run leaves it held. Don't close and reopen the pull request,
+# because closing it makes Dependabot drop the update.
 on:
   push:
     branches: [main]
@@ -28,6 +34,7 @@ permissions:
 jobs:
   changes:
     name: Changes
+    if: ${{ !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -48,7 +55,7 @@ jobs:
   editor:
     name: Editor
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.build == 'true' && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
@@ -77,7 +84,7 @@ jobs:
     # A failed Editor skips this lane, and the roll-up reports it.
     needs: [changes, editor]
     # Drafts run only the fast lanes; marking the pull request ready runs the rest.
-    if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     # Public pull requests run only on hosted workers.
     runs-on: xcode-27
     timeout-minutes: 30
@@ -133,7 +140,7 @@ jobs:
   ui:
     name: UI
     needs: [changes, editor]
-    if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     # The UI tests take over the screen, so they run only on a hosted worker.
     runs-on: xcode-27
     timeout-minutes: 30
@@ -213,11 +220,12 @@ jobs:
 
   # The one required check, named `CI result` once the pull request is ready. A
   # lane its scope skipped counts as a pass; a failed or cancelled lane, or a
-  # failed classifier, does not.
+  # failed classifier, does not. A held Dependabot run skips it, and a skipped job
+  # keeps its name unevaluated, so it never reports as `CI result`.
   result:
-    name: ${{ github.event.pull_request.draft && 'Draft CI' || 'CI result' }}
+    name: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && 'Held CI' || (github.event.pull_request.draft && 'Draft CI' || 'CI result') }}
     needs: [changes, editor, app, ui, release]
-    if: ${{ always() }}
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
