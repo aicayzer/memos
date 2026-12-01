@@ -257,6 +257,22 @@ import Testing
         #expect(!model.history.canGoBack)
     }
 
+    @Test func deletingAnotherMemoLeavesTheOpenOneAndItsUnsavedText() async throws {
+        let (model, store, editor) = await model("Open\n")
+        let other = await store.create(markdown: "Other\n")
+        let opened = try #require(model.current)
+        editor.type("Open, edited\n")
+        let focus = editor.focusCount
+        let loads = editor.loaded.count
+        await model.delete(other)
+        #expect(model.current?.id == opened.id)
+        #expect(model.current?.markdown == "Open, edited\n")
+        #expect(editor.focusCount == focus)
+        #expect(editor.loaded.count == loads)
+        await model.settle()
+        #expect(await store.list(matching: nil).map(\.markdown) == ["Open, edited\n"])
+    }
+
     @Test func deletingTheLastMemoLeavesAnEmptyOne() async throws {
         let (model, store, editor) = await model("Only one\n")
         let only = try #require(model.current)

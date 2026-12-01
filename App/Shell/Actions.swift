@@ -14,7 +14,7 @@ extension AppModel {
             ) {
                 Task { await self.duplicate() }
             },
-            PaletteItem(id: "delete", title: "Delete Memo", symbol: "trash", shortcut: shortcuts.label(.delete), section: "Memo", restoresEditor: false) {
+            PaletteItem(id: "delete", title: removal.title, symbol: "trash", shortcut: shortcuts.label(.delete), section: "Memo", restoresEditor: false) {
                 Task { await self.deleteMemo() }
             },
             PaletteItem(

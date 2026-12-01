@@ -750,6 +750,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         return memo
     }
 
+    /// A memo whose create Marfa refused, which deleting discards rather than moving to the Trash.
+    func isOnlyHere(_ id: Memo.ID) async throws -> Bool {
+        if try await held(id) != nil { return false }
+        return try await refusedMemos()[id] != nil
+    }
+
     func delete(_ id: Memo.ID) async throws {
         try await withWritableText {
             try await vanishing { try await self.remove(id) }

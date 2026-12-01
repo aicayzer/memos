@@ -606,7 +606,7 @@ struct SeededRandom: RandomNumberGenerator {
             let fake = WorkingCopy.fake(items: items, itemTypes: [noteType])
             active.withLock { $0 = fake }
             return try MarfaMemoStore(copy: fake.copy, place: place, cache: cache, hasServer: true)
-        })
+        }, trash: { try FileManager.default.removeItem(at: $0); return nil })
         var sent: Set<String> = []
         // Only accepted writes change what the next fill will see. Local rows and unsent bodies cannot
         // satisfy the remote half of the oracle.

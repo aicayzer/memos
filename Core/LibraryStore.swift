@@ -57,6 +57,8 @@ actor LibraryStore: MemoStore, ImageStore {
     typealias Remover = @Sendable (URL, UnsentWrites) async throws -> Void
     /// Opens the Marfa store over its working copy. Tests stand in for the copy here.
     typealias Opener = @Sendable (MarfaPlace, Server?, URL) async throws -> MarfaMemoStore
+    /// Moves a deleted Markdown file to the Trash and says where it went. Tests stand in so they don't fill it.
+    typealias Trasher = @Sendable (URL) throws -> URL?
 
     let originalFile: URL
     private let useSecurityScope: Bool
@@ -65,6 +67,7 @@ actor LibraryStore: MemoStore, ImageStore {
     private let refill: Refiller
     private let removeCopy: Remover
     private let openStore: Opener
+    private let trash: Trasher
     private var root: URL { originalFile.deletingLastPathComponent() }
     private var manifestURL: URL { originalFile.appendingPathExtension("storage.json") }
     private var marfaCache: URL { root.appending(path: "marfa-cache") }
@@ -131,7 +134,8 @@ actor LibraryStore: MemoStore, ImageStore {
          fill: @escaping Filler = { try await $0.fill() },
          refill: @escaping Refiller = { try await $0.refill(tier: $1) },
          remove: @escaping Remover = { try await WorkingCopy.remove(store: $0, confirming: $1) },
-         open: @escaping Opener = { try await MarfaMemoStore.open(place: $0, server: $1, cache: $2) }) {
+         open: @escaping Opener = { try await MarfaMemoStore.open(place: $0, server: $1, cache: $2) },
+         trash: @escaping Trasher = { try LibraryStore.moveToTrash($0) }) {
         originalFile = fileURL
         self.useSecurityScope = useSecurityScope
         self.settleTime = settleTime
@@ -140,6 +144,13 @@ actor LibraryStore: MemoStore, ImageStore {
         self.refill = refill
         removeCopy = remove
         openStore = open
+        self.trash = trash
+    }
+
+    static func moveToTrash(_ url: URL) throws -> URL? {
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        return trashed as URL?
     }
 
     deinit { scope?.stopAccessingSecurityScopedResource() }
@@ -660,6 +671,12 @@ actor LibraryStore: MemoStore, ImageStore {
         }
     }
 
+    /// Where deleting `id` would put it. A memo Marfa refused to create is only in the queue, so it has no Trash.
+    func removal(of id: Memo.ID) async throws -> Removal {
+        if let marfa = try await marfaStore() { return try await marfa.isOnlyHere(id) ? .permanent : .trash }
+        return try locked { try committed().markdown ? .trash : .permanent }
+    }
+
     func delete(_ id: Memo.ID) async throws {
         if let marfa = try await marfaStore() { return try await marfa.delete(id) }
         try locked {
@@ -670,7 +687,7 @@ actor LibraryStore: MemoStore, ImageStore {
                 try coordinated(entry.url) {
                     guard try Data(contentsOf: entry.url) == entry.bytes else { throw StorageError.changedDuringConversion }
                     _ = try recover(entry.memo.markdown)
-                    try FileManager.default.removeItem(at: entry.url)
+                    _ = try trash(entry.url)
                 }
             } else {
                 try MemoFile.encode(all.filter { $0.memo.id != id }.map(\.memo)).write(to: URL(fileURLWithPath: location.path), options: .atomic)

@@ -467,42 +467,82 @@ final class AppModel {
         }
     }
 
-    /// Asks first, naming the memo, and then shows what followed it in browse order.
+    /// How deleting reads in menus and the palette, which follows where the memos are kept.
+    var removal: Removal { storageStatus?.mode.removal ?? .permanent }
+
+    func title(of shortcut: Shortcut) -> String { shortcut == .delete ? removal.title : shortcut.title }
+
+    /// Where deleting this memo would put it, which the confirmation promises.
+    private func removal(of id: Memo.ID) async throws -> Removal {
+        guard let library = store as? LibraryStore else { return .permanent }
+        return try await library.removal(of: id)
+    }
+
     func deleteMemo() async {
         showWindowIfHidden()
-        guard let memo = current, let window else { return }
-        NSApp.activate()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Delete \u{201C}\(Memo.abbreviated(memo.title, to: 40))\u{201D}?"
-        alert.informativeText = "This memo will be deleted permanently."
-        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+        guard let current else { return }
+        await deleteMemo(current)
+    }
+
+    /// Asks first, naming the memo, whether or not it is the open one.
+    func deleteMemo(_ memo: Memo) async {
+        guard !convertingStorage else { return }
+        showWindowIfHidden()
+        guard let window else { return }
+        do {
+            let removal = try await removal(of: memo.id)
+            // The open memo's title may be ahead of the list's.
+            let title = (current?.id == memo.id ? current : nil)?.title ?? memo.title
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = removal.question(Memo.abbreviated(title, to: 40))
+            alert.informativeText = removal.explanation
+            alert.addButton(withTitle: removal.confirmation).hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel")
+            guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+            // The answer was to these words, so nothing is deleted if storage changed under the sheet.
+            guard !convertingStorage, try await self.removal(of: memo.id) == removal else { return }
+        } catch {
+            report(error)
+            return
+        }
         await delete(memo)
     }
 
-    /// The delete itself, once it is agreed.
+    /// The delete itself, once it is agreed. Deleting the open memo shows what followed it in browse order;
+    /// deleting another leaves the open one alone.
     func delete(_ memo: Memo) async {
         // Nothing may write this memo again: a save in flight would put it back.
-        saveTask?.cancel()
-        saveTask = nil
-        unsaved = nil
+        let wasOpen = current?.id == memo.id
+        if wasOpen { dropPendingSave() }
         do {
             let ordered = try await store.list(matching: nil)
             try await store.delete(memo.id)
             history.remove(memo.id)
-            let following = ordered.drop(while: { $0.id != memo.id }).dropFirst().first
-            if let next = following ?? ordered.first(where: { $0.id != memo.id }) {
-                show(next)
-            } else {
-                show(try await store.create(markdown: ""))
-                editor.focus()
+            storeGeneration += 1
+            // It may have been opened while the store was deleting it.
+            let openedSince = !wasOpen && current?.id == memo.id
+            if openedSince { dropPendingSave() }
+            if wasOpen || openedSince {
+                let following = ordered.drop(while: { $0.id != memo.id }).dropFirst().first
+                if let next = following ?? ordered.first(where: { $0.id != memo.id }) {
+                    show(next)
+                } else {
+                    show(try await store.create(markdown: ""))
+                    editor.focus()
+                }
             }
         } catch {
             report(error)
         }
         await ImageSweep.run(store: store, images: images, alsoKeeping: [current?.markdown].compactMap(\.self))
+    }
+
+    private func dropPendingSave() {
+        saveTask?.cancel()
+        saveTask = nil
+        unsaved = nil
     }
 
     /// Settings is a SwiftUI scene with no handle the app can hold; its menu item is what opens it, and
@@ -1094,5 +1134,10 @@ struct History: Equatable {
         let removedBefore = ids[..<index].count { $0 == id }
         ids.removeAll { $0 == id }
         index = min(index - removedBefore, ids.count - 1)
+        // What stood either side of it may be the same memo, which would make Back or Forward do nothing.
+        for position in ids.indices.dropFirst().reversed() where ids[position] == ids[position - 1] {
+            ids.remove(at: position)
+            if index >= position { index -= 1 }
+        }
     }
 }

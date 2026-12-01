@@ -11,6 +11,26 @@ protocol MemoStore: Sendable {
     func delete(_ id: Memo.ID) async throws
 }
 
+/// Where a deleted memo goes, and so the words that ask for it.
+enum Removal: Sendable {
+    /// Marfa's Trash, or the Mac's for a memo kept as a Markdown file.
+    case trash
+    /// Gone for good.
+    case permanent
+
+    var title: String { self == .trash ? "Move to Trash" : "Delete Memo" }
+    var confirmation: String { self == .trash ? "Move to Trash" : "Delete" }
+    var explanation: String { self == .trash ? "You can restore it from the Trash." : "This memo will be deleted permanently." }
+
+    func question(_ memoTitle: String) -> String {
+        self == .trash ? "Move \u{201C}\(memoTitle)\u{201D} to Trash?" : "Delete \u{201C}\(memoTitle)\u{201D}?"
+    }
+}
+
+extension StorageStatus.Mode {
+    var removal: Removal { self == .inside ? .permanent : .trash }
+}
+
 enum MemoStoreError: LocalizedError {
     case missing(Memo.ID)
     case locked(URL, Int32)

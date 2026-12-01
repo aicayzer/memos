@@ -61,6 +61,10 @@ struct SidePane: View {
                                         Button(memo.favorite ? "Unfavorite Memo" : "Favorite Memo") {
                                             Task { await model.toggleFavorite(memo) }
                                         }
+                                        Divider()
+                                        Button(model.removal.title, systemImage: "trash", role: .destructive) {
+                                            Task { await model.deleteMemo(memo) }
+                                        }
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityAddTraits(memo.id == model.current?.id ? .isSelected : [])

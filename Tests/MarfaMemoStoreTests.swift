@@ -1406,7 +1406,10 @@ final class Flag: Sendable {
     @Test func deletingARefusedMemoLetsGoOfItsWrites() async throws {
         let (store, fake, cache, id) = try await refusedMemo(Self.refusals[0])
         defer { try? FileManager.default.removeItem(at: cache) }
+        // Nothing of it is in Marfa, so there is no Trash to promise.
+        #expect(try await store.isOnlyHere(id))
         try await store.delete(id)
+        #expect(try await !store.isOnlyHere(id))
         #expect(try await store.list(matching: nil).isEmpty)
         #expect(await store.notSent(id) == nil)
         #expect(try await !fake.copy.queue.all().contains { $0.itemId == id.marfaID })

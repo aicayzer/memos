@@ -94,49 +94,22 @@ struct SettingsView: View {
                 }
             }
             Section("Editing") {
-                Toggle("Slash commands", isOn: $model.slashCommands)
-                Text("Type / on an empty line to add a heading, list, table and more.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Toggle("Continue lists", isOn: $model.editorPreferences.continueLists)
-                Text("Press Return in a list item to start the next one, in formatted and source views.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                toggle("Slash commands", note: "Type / on an empty line to add headings and lists.", isOn: $model.slashCommands)
+                toggle("Continue lists", note: "Press Return in a list to start the next item.", isOn: $model.editorPreferences.continueLists)
                 Toggle("Pair brackets and quotes", isOn: $model.editorPreferences.pairBrackets)
-                Toggle("Paste as plain text", isOn: $model.editorPreferences.plainTextPaste)
-                Text("Pasted text keeps its words and drops its formatting.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Toggle("Fold headings", isOn: $model.editorPreferences.foldHeadings)
-                Text("Show a control beside each heading that hides the section below it.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Appearance") {
-                Picker("Accent", selection: Binding(
-                    get: { AccentChoice(model.accent) },
-                    set: { choice in
-                        switch choice {
-                        case .standard: model.accent = .standard
-                        case .system: model.accent = .system
-                        case .custom: if let color = Self.systemAccentSnapshot() { model.accent = .custom(color) }
-                        }
-                    }
-                )) {
-                    Text("Default").tag(AccentChoice.standard)
-                    Text("System").tag(AccentChoice.system)
-                    Text("Custom").tag(AccentChoice.custom)
-                }
-                .tint(.primary)
-                if case .custom(let color) = model.accent {
-                    ColorPicker("Accent color", selection: Binding(
-                        get: { Color(nsColor: color) },
-                        set: { if let picked = Self.stored($0) { model.accent = .custom(picked) } }
-                    ), supportsOpacity: false)
-                }
+                toggle("Paste as plain text", note: "Pasted text keeps its words and drops its formatting.", isOn: $model.editorPreferences.plainTextPaste)
+                toggle("Fold headings", note: "A control beside each heading hides its section.", isOn: $model.editorPreferences.foldHeadings)
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// A switch with its explanation as the control's own second line.
+    private func toggle(_ title: String, note: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+            Text(note).lineLimit(1)
+        }
     }
 
     private var about: some View {
@@ -206,6 +179,29 @@ struct SettingsView: View {
             Section("Window") {
                 Toggle("Always on top", isOn: $model.floating)
                 Toggle("Show sidebar at launch", isOn: $model.sidePaneAtLaunch)
+            }
+            Section("Appearance") {
+                Picker("Accent", selection: Binding(
+                    get: { AccentChoice(model.accent) },
+                    set: { choice in
+                        switch choice {
+                        case .standard: model.accent = .standard
+                        case .system: model.accent = .system
+                        case .custom: if let color = Self.systemAccentSnapshot() { model.accent = .custom(color) }
+                        }
+                    }
+                )) {
+                    Text("Default").tag(AccentChoice.standard)
+                    Text("System").tag(AccentChoice.system)
+                    Text("Custom").tag(AccentChoice.custom)
+                }
+                .tint(.primary)
+                if case .custom(let color) = model.accent {
+                    ColorPicker("Accent color", selection: Binding(
+                        get: { Color(nsColor: color) },
+                        set: { if let picked = Self.stored($0) { model.accent = .custom(picked) } }
+                    ), supportsOpacity: false)
+                }
             }
             Section {
                 Picker("Controls", selection: $model.standardControls) {
@@ -347,7 +343,7 @@ struct SettingsView: View {
     }
 
     private func row(_ row: ShortcutRow, conflicts: [KeyCombo: [Shortcut]]) -> some View {
-        LabeledContent(row.isFirst ? row.shortcut.title : "") {
+        LabeledContent(row.isFirst ? model.title(of: row.shortcut) : "") {
             HStack(spacing: 6) {
                 if row.key != nil {
                     Button { adding = ShortcutRow(shortcut: row.shortcut, index: row.index + 1, key: nil, isAdded: true) } label: {

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import Memos
 
@@ -6,7 +7,66 @@ import Testing
     private func fixture() throws -> (LibraryStore, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: "library-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return (LibraryStore(fileURL: root.appending(path: "store.json")), root)
+        // A test's deleted files stay out of the real Trash.
+        return (LibraryStore(fileURL: root.appending(path: "store.json"), trash: { try FileManager.default.removeItem(at: $0); return nil }), root)
+    }
+
+    @Test func deletingAMarkdownMemoMovesItsFileToTheTrash() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "library-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let trashed = Mutex<[URL]>([])
+        defer { for url in trashed.withLock({ $0 }) { try? FileManager.default.removeItem(at: url) } }
+        // The real move, noting where the file went.
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), trash: { url in
+            let destination = try LibraryStore.moveToTrash(url)
+            if let destination { trashed.withLock { $0.append(destination) } }
+            return destination
+        })
+        let memo = try await store.create(markdown: "Into the Trash \(UUID().uuidString)\n")
+        #expect(try await store.removal(of: memo.id) == .permanent)
+        let folder = try await store.convert(toMarkdown: true, parent: root).location
+        #expect(try await store.removal(of: memo.id) == .trash)
+        let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "md" })
+        let bytes = try Data(contentsOf: file)
+
+        try await store.delete(memo.id)
+
+        #expect(try await store.list(matching: nil).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let destination = try #require(trashed.withLock { $0.first })
+        #expect(destination.pathComponents.contains(".Trash"))
+        #expect(try Data(contentsOf: destination) == bytes)
+        // Putting the file back brings the memo back.
+        try FileManager.default.moveItem(at: destination, to: file)
+        #expect(try await store.get(memo.id)?.markdown == memo.markdown)
+    }
+
+    @Test func aMemoThatCannotBeMovedToTheTrashStays() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "library-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // As on a volume that has no Trash.
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), trash: { _ in throw CocoaError(.featureUnsupported) })
+        let memo = try await store.create(markdown: "Stays\n")
+        _ = try await store.convert(toMarkdown: true, parent: root)
+        await #expect(throws: CocoaError.self) { try await store.delete(memo.id) }
+        #expect(try await store.get(memo.id)?.markdown == "Stays\n")
+    }
+
+    @Test func theWordsForDeletingFollowTheStorage() {
+        for mode in [StorageStatus.Mode.marfa, .markdown] {
+            let removal = mode.removal
+            #expect(removal.title == "Move to Trash")
+            #expect(removal.confirmation == "Move to Trash")
+            #expect(removal.question("Groceries") == "Move \u{201C}Groceries\u{201D} to Trash?")
+            #expect(removal.explanation == "You can restore it from the Trash.")
+        }
+        let inside = StorageStatus.Mode.inside.removal
+        #expect(inside.title == "Delete Memo")
+        #expect(inside.confirmation == "Delete")
+        #expect(inside.question("Groceries") == "Delete \u{201C}Groceries\u{201D}?")
+        #expect(inside.explanation == "This memo will be deleted permanently.")
     }
 
     @Test func unscopedStoreUsesPathWithoutResolvingAppBookmark() async throws {
