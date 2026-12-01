@@ -59,6 +59,15 @@ enum Shortcut: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Every title its menu item can carry. Two of them say what choosing them will do.
+    var menuTitles: [String] {
+        switch self {
+        case .favorite: ["Favorite Memo", "Unfavorite Memo"]
+        case .sidePane: ["Show Side Pane", "Hide Side Pane"]
+        default: [title]
+        }
+    }
+
     /// The editor's defaults are InkKit's, so nothing moves for anyone used to them.
     var defaultKeys: [KeyCombo] {
         switch self {
@@ -179,12 +188,14 @@ struct KeyCombo: Hashable, Codable, Sendable {
         return flags
     }
 
-    /// The menu item this key already triggers, if any: a global hotkey on it would take the key first.
+    /// The menu item this key already triggers, if any: a global hotkey on it would take the key first. Items
+    /// with a title in `skipping`, but not their submenus, are passed over.
     @MainActor
-    func menuItem(in menu: NSMenu) -> NSMenuItem? {
+    func menuItem(in menu: NSMenu, skipping: Set<String> = []) -> NSMenuItem? {
         guard let equivalent = Self.keyEquivalent(for: key).map({ String($0.character) }) else { return nil }
         for item in menu.items {
-            if let submenu = item.submenu, let found = menuItem(in: submenu) { return found }
+            if let submenu = item.submenu, let found = menuItem(in: submenu, skipping: skipping) { return found }
+            if skipping.contains(item.title) { continue }
             var itemKey = item.keyEquivalent
             var itemModifiers = item.keyEquivalentModifierMask.intersection([.control, .option, .shift, .command])
             // A capital key equivalent is the menu's other way of saying Shift.
@@ -305,8 +316,16 @@ final class ShortcutSettings {
         overrides = [:]
     }
 
-    func reset(_ shortcut: Shortcut) {
+    /// Puts one shortcut's default keys back, unless a global hotkey is on one of them: then nothing changes and
+    /// the answer says why.
+    func restore(_ shortcut: Shortcut, globals: [GlobalHotkey]) -> String? {
+        for key in shortcut.defaultKeys {
+            if let holder = ShortcutClash.holder(of: key, globals: globals) {
+                return ShortcutClash.refusal(key.label, usedBy: holder)
+            }
+        }
         overrides[shortcut.rawValue] = nil
+        return nil
     }
 
     /// The first key, for the menu and the palette.

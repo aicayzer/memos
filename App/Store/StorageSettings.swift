@@ -28,6 +28,17 @@ extension AppModel {
         marfaOwnerName = await MarfaAccount.ownerName(server: server)
     }
 
+    /// Clears what the last action said. A warning stays until the person dismisses it or another result takes
+    /// its place.
+    private func beginSettingsAction() {
+        storageError = nil
+        if settingsToast?.kind != .warning { settingsToast = nil }
+    }
+
+    private func failSettingsAction(_ message: String) {
+        settingsToast = SettingsToast(kind: .failure, message: message)
+    }
+
     /// How many memos the library holds, for the words of an alert.
     func memoCount() async -> Int {
         (try? await store.list(matching: nil).count) ?? 0
@@ -46,10 +57,10 @@ extension AppModel {
         let accessing = folder.startAccessingSecurityScopedResource()
         defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
         do {
-            storageError = nil
+            beginSettingsAction()
             return ChosenFolder(folder: folder, count: try await library.folderMemoCount(folder))
         } catch {
-            storageError = error.localizedDescription
+            failSettingsAction(error.localizedDescription)
             return nil
         }
     }
@@ -58,12 +69,12 @@ extension AppModel {
         guard let library = store as? LibraryStore, !convertingStorage, await flush() else { return }
         let accessing = folder.startAccessingSecurityScopedResource()
         defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+        beginSettingsAction()
         do {
             storageStatus = try await library.useFolder(folder)
-            storageError = nil
-            storageNotice = "Memos now uses the folder you chose."
+            settingsToast = SettingsToast(kind: .success, message: "Memos now uses the folder you chose.")
             didConvertStorage()
-        } catch { storageError = error.localizedDescription }
+        } catch { failSettingsAction(error.localizedDescription) }
     }
 
     func setMarkdownStorage(_ enabled: Bool) async {
@@ -80,22 +91,24 @@ extension AppModel {
             panel.canChooseDirectories = true
             panel.canCreateDirectories = true
             panel.prompt = "Choose Folder"
-            panel.message = "Memos will create a new folder here and convert all your memos to Markdown files."
+            panel.message = storageStatus?.mode == .markdown
+                ? "Memos will create a new folder here and copy your memos into it. Your current folder is kept as the previous storage."
+                : "Memos will create a new folder here and convert all your memos to Markdown files."
             guard await panel.begin() == .OK, let url = panel.url else { return }
             parent = url
             accessing = url.startAccessingSecurityScopedResource()
             do { bookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) }
-            catch { storageError = error.localizedDescription; if accessing { url.stopAccessingSecurityScopedResource() }; return }
+            catch { failSettingsAction(error.localizedDescription); if accessing { url.stopAccessingSecurityScopedResource() }; return }
         }
         defer { if accessing { parent?.stopAccessingSecurityScopedResource() } }
         guard await flush() else { return }
-        storageError = nil
+        beginSettingsAction()
         do {
             storageStatus = try await library.convert(toMarkdown: enabled, parent: parent, bookmark: bookmark)
             await followRecreatedMemos()
-            storageNotice = "Storage updated and verified."
+            settingsToast = SettingsToast(kind: .success, message: "Storage updated and verified.")
             didConvertStorage()
-        } catch { storageError = error.localizedDescription }
+        } catch { failSettingsAction(error.localizedDescription) }
         marfaStatus = await library.marfaStatus()
     }
 
@@ -107,7 +120,7 @@ extension AppModel {
             marfaMove = nil
         }
         guard await flush() else { return }
-        storageError = nil
+        beginSettingsAction()
         marfaMove = MarfaMoveProgress(done: 0, total: await memoCount())
         do {
             let move = try await library.convertToMarfa(server: server.absoluteString) { [weak self] done, total in
@@ -119,13 +132,9 @@ extension AppModel {
             storageStatus = move.status
             marfaOwnerName = nil
             await followMovedIDs(move.remapped)
-            storageNotice = "Your memos are in Marfa. Changes are sent whenever Marfa can be reached."
-            if move.keptApart > 0 {
-                let memos = move.keptApart == 1 ? "1 memo was" : "\(move.keptApart) memos were"
-                storageNotice! += " \(memos) different in Marfa, so Marfa's version stays and your text is in a separate memo."
-            }
+            settingsToast = .movedToMarfa(keptApart: move.keptApart)
             didConvertStorage()
-        } catch { storageError = error.localizedDescription }
+        } catch { failSettingsAction(error.localizedDescription) }
         marfaStatus = await library.marfaStatus()
         await refreshStorage()
     }
@@ -136,15 +145,13 @@ extension AppModel {
         guard !convertingStorage, let library = store as? LibraryStore, let old = storageStatus?.marfa?.tier, old != tier else { return }
         convertingStorage = true
         defer { convertingStorage = false }
-        storageError = nil
-        storageNotice = nil
-        // After the reset, so a notice the save gives, such as an edit kept apart, stays.
+        beginSettingsAction()
         guard await flush() else { return }
         do {
             storageStatus = try await library.setPlace(tier)
             await followPlace(from: old, to: tier)
             didConvertStorage()
-        } catch { storageError = error.localizedDescription }
+        } catch { failSettingsAction(error.localizedDescription) }
         marfaStatus = await library.marfaStatus()
         await refreshStorage()
     }
@@ -154,10 +161,9 @@ extension AppModel {
         guard !convertingStorage, let library = store as? LibraryStore else { return }
         let tags = MarfaPlace.tags(from: text)
         guard tags != storageStatus?.marfa?.tags else { return }
-        storageError = nil
-        storageNotice = nil
+        beginSettingsAction()
         do { storageStatus = try await library.setNewMemoTags(tags) }
-        catch { storageError = error.localizedDescription }
+        catch { failSettingsAction(error.localizedDescription) }
         await refreshStorage()
     }
 
@@ -188,7 +194,7 @@ extension AppModel {
             let memos = inMarfa ? await memoCount() : 0
             return PendingSignOut(prompt: SignOutPrompt(memos: memos, unsent: writes?.writes.count ?? 0, copies: inMarfa), writes: writes)
         } catch {
-            storageError = error.localizedDescription
+            failSettingsAction(error.localizedDescription)
             return nil
         }
     }
@@ -201,7 +207,7 @@ extension AppModel {
         convertingStorage = true
         defer { convertingStorage = false }
         guard await flush() else { return }
-        storageError = nil
+        beginSettingsAction()
         do {
             if status.mode == .marfa, copying {
                 storageStatus = try await library.convert(toMarkdown: false)
@@ -218,8 +224,8 @@ extension AppModel {
             }
             if let server = URL(string: place.server) { try await MarfaAccount.signOut(server: server) }
             marfaOwnerName = nil
-            storageNotice = "Signed out of Marfa."
-        } catch { storageError = MarfaAccount.message(for: error) }
+            settingsToast = SettingsToast(kind: .success, message: "Signed out of Marfa.")
+        } catch { failSettingsAction(MarfaAccount.message(for: error)) }
         await refreshStorage()
     }
 }
@@ -275,7 +281,8 @@ struct StorageSettingsView: View {
         Group {
             storageSection(content)
             if let place = content.place { placeSection(place) }
-            recoverySection(content)
+            // Markdown files have it in the folder's menu.
+            if content.folder == nil { recoverySection(content) }
         }
         .tint(.primary)
         // AppKit gives the tab's only text field focus when it opens, which would select the tags and let a key
@@ -363,19 +370,13 @@ struct StorageSettingsView: View {
                 movingRow(moving)
             }
             if let folder = content.folder {
-                folderRows(folder)
+                folderRow(folder, content: content)
             }
             if let account = content.account {
                 accountRow(account)
             }
             if let status = content.status {
                 statusRows(status, content: content)
-            }
-            if content.choice == .markdown {
-                LabeledContent("Use a folder you already have") {
-                    Button("Choose…") { Task { chosenFolder = await model.chooseMarkdownFolder() } }
-                        .disabled(!content.choosable)
-                }
             }
             if content.showsTrash {
                 Button("View Trash…") { showingTrash = true }
@@ -384,9 +385,6 @@ struct StorageSettingsView: View {
             }
             if let error = model.storageError {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
-            }
-            if let notice = model.storageNotice {
-                Text(notice).foregroundStyle(.secondary)
             }
         } header: {
             Text("Memo Storage")
@@ -434,11 +432,7 @@ struct StorageSettingsView: View {
 
     private func recoverySection(_ content: StorageContent) -> some View {
         Section {
-            Button("Show Previous Storage") {
-                guard let recovery = model.storageStatus?.recovery else { return }
-                NSWorkspace.shared.activateFileViewerSelecting([recovery])
-            }
-            .disabled(!content.recoveryAvailable)
+            showPreviousStorage(content)
         } header: {
             Text("Recovery")
         } footer: {
@@ -456,15 +450,40 @@ struct StorageSettingsView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func folderRows(_ name: String) -> some View {
-        LabeledContent("Folder") {
-            HStack(spacing: 8) {
-                Label(name, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+    private func showPreviousStorage(_ content: StorageContent) -> some View {
+        Button("Show Previous Storage") {
+            guard let recovery = model.storageStatus?.recovery else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([recovery])
+        }
+        .disabled(!content.recoveryAvailable)
+    }
+
+    private func folderRow(_ name: String, content: StorageContent) -> some View {
+        LabeledContent {
+            Menu {
                 Button("Show in Finder") {
                     guard let location = model.storageStatus?.location else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([location])
                 }
+                Button("Change Folder…") { Task { await model.setMarkdownStorage(true) } }
+                    .disabled(!content.choosable)
+                Button("Use Existing Folder…") { Task { chosenFolder = await model.chooseMarkdownFolder() } }
+                    .disabled(!content.choosable)
+                Divider()
+                showPreviousStorage(content)
+                    .help(content.recoveryFooter)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 20, height: 16)
+                    .contentShape(.rect)
             }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityIdentifier("folderActions")
+        } label: {
+            Label(name, systemImage: "folder").lineLimit(1).truncationMode(.middle)
         }
     }
 

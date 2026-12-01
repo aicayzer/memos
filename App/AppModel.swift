@@ -46,7 +46,10 @@ final class AppModel {
     var marfaOwnerName: String?
     var storageError: String?
     var spotlightError: String?
-    var storageNotice: String?
+    /// The result of an action in Settings, shown only there.
+    var settingsToast: SettingsToast?
+    /// What happened to text being typed, shown in the memo window until dismissed.
+    var textWarning: String?
     /// Why Marfa didn't accept the memo on screen, which stays on this Mac.
     var notSent: String?
     /// Why the memos can't be read or saved now, shown in the window until they can.
@@ -380,7 +383,7 @@ final class AppModel {
             guard current?.id == open.id else { return }
             if live != open.markdown {
                 show(try await store.create(markdown: live))
-                storageNotice = "You typed in a memo from your \(old.rawValue) while the place changed. Your text is in a new memo in your \(new.rawValue), and the memo in your \(old.rawValue) is unchanged."
+                textWarning = "You typed in a memo from your \(old.rawValue) while the place changed. Your text is in a new memo in your \(new.rawValue), and the memo in your \(old.rawValue) is unchanged."
             } else if let next = try await store.list(matching: nil).first {
                 show(next)
             } else {
@@ -1034,7 +1037,7 @@ final class AppModel {
                 if current?.id == id {
                     try await adoptRecovery(recovered, replacing: id)
                 }
-                storageNotice = "This memo changed elsewhere. Your edits are in a separate memo; the external version is unchanged."
+                textWarning = "This memo changed elsewhere. Your edits are in a separate memo; the external version is unchanged."
                 return true
             } catch {
                 if unsaved == nil { unsaved = markdown }
@@ -1048,7 +1051,7 @@ final class AppModel {
                 let recreated = try await store.create(markdown: markdown)
                 if current?.id == id {
                     try await adoptRecovery(recreated, replacing: id)
-                    storageNotice = "The original was deleted elsewhere. Your unsaved edits were recovered as a new memo."
+                    textWarning = "The original was deleted elsewhere. Your unsaved edits were recovered as a new memo."
                 }
                 return true
             } catch {

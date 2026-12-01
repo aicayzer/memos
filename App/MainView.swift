@@ -63,10 +63,10 @@ struct MainView: View {
     private var editorPane: some View {
         VStack(spacing: 0) {
             TopRow(active: active)
-            if let notice = model.storageNotice {
+            if let warning = model.textWarning {
                 HStack {
-                    Text(notice).font(.caption).foregroundStyle(.secondary)
-                    Button("Dismiss") { model.storageNotice = nil }
+                    Text(warning).font(.caption).foregroundStyle(.secondary)
+                    Button("Dismiss") { model.textWarning = nil }
                 }.padding(8)
             }
             if let error = model.storageError {

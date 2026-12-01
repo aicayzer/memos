@@ -209,6 +209,101 @@ import Testing
         #expect(try Data(contentsOf: #require(await store.url(for: reference.path))) == image)
     }
 
+    @Test func eachMarkdownCopyIsAFolderNamedMemosThatNothingHadTaken() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let parent = root.appending(path: "Documents")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        _ = try await store.create(markdown: "Named\n")
+        let first = try await store.convert(toMarkdown: true, parent: parent).location
+        #expect(first.lastPathComponent == "Memos")
+        _ = try await store.convert(toMarkdown: false)
+        // A file takes a name as a folder does, and so does a link that leads nowhere.
+        try Data("mine".utf8).write(to: parent.appending(path: "Memos 2"))
+        try FileManager.default.createSymbolicLink(at: parent.appending(path: "Memos 3"), withDestinationURL: root.appending(path: "nowhere"))
+        let next = try await store.convert(toMarkdown: true, parent: parent).location
+        #expect(next.lastPathComponent == "Memos 4")
+        #expect(try String(contentsOf: parent.appending(path: "Memos 2"), encoding: .utf8) == "mine")
+        #expect(FileManager.default.fileExists(atPath: first.path))
+    }
+
+    @Test func changingTheFolderCopiesTheMemosAndKeepsTheOldFolderAsThePreviousStorage() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1])
+        let reference = try await store.save(image)
+        _ = try await store.create(markdown: "---\ncustom: kept\n---\n# With image\n\n![Image](\(reference.path))\n")
+        let old = try await store.convert(toMarkdown: true, parent: root).location
+        try Data("# Written by another app\n".utf8).write(to: old.appending(path: "plain.md"))
+        let before = try await store.list(matching: nil)
+        let files = try FileManager.default.contentsOfDirectory(atPath: old.path).sorted()
+        // Without a folder to go to, files stay where they are.
+        #expect(try await store.convert(toMarkdown: true).location.path == old.path)
+
+        let changed = try await store.convert(toMarkdown: true, parent: root)
+
+        #expect(changed.markdown)
+        #expect(changed.location.lastPathComponent == "Memos 2")
+        #expect(changed.recovery?.path == old.path)
+        #expect(try await store.list(matching: nil) == before)
+        #expect(try Data(contentsOf: #require(await store.url(for: reference.path))) == image)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: old.path).sorted() == files)
+    }
+
+    @Test func aFolderInsideTheCurrentOneIsRefused() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await store.create(markdown: "Stays\n")
+        let current = try await store.convert(toMarkdown: true, parent: root).location
+        let inside = current.appending(path: "Nested")
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        for parent in [current, inside] {
+            await #expect(throws: StorageError.self) { try await store.convert(toMarkdown: true, parent: parent) }
+        }
+        #expect(try await store.status().location.path == current.path)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: inside.path).isEmpty)
+    }
+
+    /// The name is only a path, so a library in a folder named otherwise needs nothing done to it.
+    @Test func aLibraryInAFolderUnderAnyOtherNameKeepsWorking() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let memo = try await store.create(markdown: "Older\n")
+        let made = try await store.convert(toMarkdown: true, parent: root).location
+        let older = root.appending(path: "memos-1a2b3c4d")
+        try FileManager.default.moveItem(at: made, to: older)
+        let status = try await store.useFolder(older)
+        #expect(status.location.lastPathComponent == "memos-1a2b3c4d")
+        _ = try await store.update(memo.id, markdown: "Still writes\n", expecting: memo.markdown)
+        #expect(try await store.get(memo.id)?.markdown == "Still writes\n")
+    }
+
+    @MainActor @Test func aSettingsResultIsAToastAndNothingForTheMemoWindow() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await store.create(markdown: "Original\n")
+        let folder = try await store.convert(toMarkdown: true, parent: root).location
+        let suite = "toast-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(store: store, images: store, defaults: defaults, editor: FakeEditor())
+        await model.start()
+
+        await model.setMarkdownStorage(false)
+        #expect(model.settingsToast?.kind == .success)
+        #expect(model.settingsToast?.message == "Storage updated and verified.")
+        #expect(model.textWarning == nil)
+
+        await model.useMarkdownFolder(root.appending(path: "not-a-library"))
+        #expect(model.settingsToast?.kind == .failure)
+        #expect(model.storageError == nil)
+
+        await model.useMarkdownFolder(folder)
+        #expect(model.settingsToast?.kind == .success)
+        #expect(model.settingsToast?.message == "Memos now uses the folder you chose.")
+        #expect(model.textWarning == nil)
+    }
+
     @Test func independentClientsFollowConversionAndRejectStaleEdits() async throws {
         let (app, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -351,7 +446,7 @@ import Testing
         #expect(Set(all.map(\.markdown)) == Set(["Typed here\n", "Changed outside\n"]))
         #expect(model.current?.markdown == "Typed here\n")
         #expect(model.current?.id != original.id)
-        #expect(model.storageNotice != nil)
+        #expect(model.textWarning != nil)
     }
 
     @Test func frontmatterDoesNotBecomeTheMemoTitle() {

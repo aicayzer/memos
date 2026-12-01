@@ -399,6 +399,48 @@ final class MemosUITests: XCTestCase {
         attach(app, name: "Memo preserved after Settings and Dock changes")
     }
 
+    func testShortcutPillClearsAndRestoresTheDefault() throws {
+        let app = try launchMemos().app
+        // The memo window comes forward as its editor loads, which would put it over Settings.
+        waitForEditorInput(app)
+        app.typeKey(",", modifierFlags: .command)
+        let settings = app.windows["com_apple_SwiftUI_Settings_window"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        selectTab("Shortcuts", in: settings)
+        // The first of the app's own shortcuts, after the two global ones.
+        let remove = settings.buttons.matching(identifier: "Remove Shortcut").element(boundBy: 2)
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), settings.debugDescription)
+        XCTAssertFalse(settings.buttons["Restore Default"].exists)
+        let defaultKey = settings.buttons["⌘N"]
+        XCTAssertTrue(defaultKey.exists, settings.debugDescription)
+        remove.click()
+        let restore = settings.buttons["Restore Default"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 5), settings.debugDescription)
+        XCTAssertFalse(defaultKey.exists, settings.debugDescription)
+        attach(app, name: "Cleared shortcut")
+        restore.click()
+        XCTAssertTrue(defaultKey.waitForExistence(timeout: 5), settings.debugDescription)
+        XCTAssertFalse(restore.exists, settings.debugDescription)
+        attach(app, name: "Restored shortcut")
+    }
+
+    func testMarkdownFolderRowOffersItsActionsFromOneMenu() throws {
+        let app = try launchMemos(environment: ["MEMOS_STORAGE_PREVIEW": "markdown"]).app
+        app.typeKey(",", modifierFlags: .command)
+        let settings = app.windows["com_apple_SwiftUI_Settings_window"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        selectTab("Storage", in: settings)
+        let actions = settings.descendants(matching: .any).matching(identifier: "folderActions").firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5), settings.debugDescription)
+        XCTAssertFalse(settings.staticTexts["Recovery"].exists)
+        actions.click()
+        for item in ["Show in Finder", "Change Folder…", "Use Existing Folder…", "Show Previous Storage"] {
+            XCTAssertTrue(app.menuItems[item].waitForExistence(timeout: 5), app.debugDescription)
+        }
+        attach(app, name: "Markdown folder menu")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     func testBlankParagraphsSurviveMemoSwitchAndRelaunch() throws {
         let previousClipboard = captureClipboard()
         defer { restoreClipboard(previousClipboard) }
@@ -595,7 +637,7 @@ final class MemosUITests: XCTestCase {
         let bundleIdentifier: String
     }
 
-    private func launchMemos(_ settings: [String] = []) throws -> Fixture {
+    private func launchMemos(_ settings: [String] = [], environment: [String: String] = [:]) throws -> Fixture {
         continueAfterFailure = false
         try IsolatedSession.require()
         let testBundleID = try XCTUnwrap(Bundle(for: Self.self).bundleIdentifier)
@@ -617,6 +659,7 @@ final class MemosUITests: XCTestCase {
         let store = folder.appending(path: "store.json")
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "The test store must start empty.")
         app.launchEnvironment["MEMOS_STORE"] = store.path
+        app.launchEnvironment.merge(environment) { $1 }
         app.launchArguments = ["-showInDock", "YES", "-menuBarItem", "NO", "-floating", "NO",
                                "-sidePaneAtLaunch", "NO", "-shortcuts", "invalid",
                                "-KeyboardShortcuts_toggleWindow", #""{\"carbonKeyCode\":11,\"carbonModifiers\":6400}""#,
