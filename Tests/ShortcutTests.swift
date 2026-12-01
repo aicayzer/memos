@@ -1,4 +1,5 @@
 import AppKit
+import KeyboardShortcuts
 import SwiftUI
 import Testing
 @testable import Memos
@@ -76,7 +77,9 @@ import Testing
         let menu = try #require(NSApp.mainMenu)
         for shortcut in Shortcut.app {
             let key = try #require(shortcut.defaultKeys.first)
-            #expect(key.menuItem(in: menu) != nil, "\(shortcut.title) \(key.label)")
+            let item = try #require(key.menuItem(in: menu), "\(shortcut.title) \(key.label)")
+            // A title missing here would make a stale item look like a fixed one when a hotkey is checked.
+            #expect(shortcut.menuTitles.contains(item.title), "\(shortcut.title) is \(item.title) in the menu")
         }
         #expect(KeyCombo("b", [.option]).menuItem(in: menu) == nil)
     }
@@ -239,6 +242,78 @@ import Testing
         #expect(settings.keys(for: .sidePane) == [KeyCombo(".", [.command])])
         settings.clear(ShortcutRow(shortcut: .newMemo, index: 0, key: nil))
         #expect(settings.keys(for: .newMemo) == Shortcut.newMemo.defaultKeys)
+    }
+
+    private func hotkey(_ key: KeyboardShortcuts.Key, _ modifiers: NSEvent.ModifierFlags) -> KeyboardShortcuts.Shortcut {
+        KeyboardShortcuts.Shortcut(key, modifiers: modifiers)
+    }
+
+    @Test func aHotkeyReadsAsTheKeyThatTypingItRecords() {
+        #expect(KeyCombo(hotkey: hotkey(.b, [.control, .option, .command])) == KeyCombo("b", [.control, .option, .command]))
+        #expect(KeyCombo(hotkey: hotkey(.n, [.command])) == KeyCombo("n", [.command]))
+        #expect(KeyCombo(hotkey: hotkey(.delete, [.command])) == KeyCombo("Backspace", [.command]))
+        #expect(KeyCombo(hotkey: hotkey(.leftArrow, [.option, .command])) == KeyCombo("ArrowLeft", [.option, .command]))
+        #expect(KeyCombo(hotkey: hotkey(.space, [.option])) == KeyCombo("Space", [.option]))
+    }
+
+    /// A global hotkey's default can't come back while one of the app's shortcuts is on it, or it would take the key.
+    @Test func aGlobalDefaultThatOneOfTheAppsShortcutsHoldsIsNotFree() {
+        let (settings, _) = settings()
+        let initial = hotkey(.b, [.control, .option, .command])
+        #expect(ShortcutClash.holder(of: initial, others: [], app: settings, menu: nil) == nil)
+        settings.setKeys([KeyCombo("b", [.control, .option, .command])], for: .duplicate)
+        #expect(ShortcutClash.holder(of: initial, others: [], app: settings, menu: nil) == "“Duplicate Memo”")
+    }
+
+    @Test func aGlobalDefaultThatTheOtherHotkeyOrTheMenuHoldsIsNotFree() {
+        let (settings, _) = settings()
+        let initial = hotkey(.b, [.control, .option, .command])
+        let other = GlobalHotkey(title: "New memo", chord: initial)
+        #expect(ShortcutClash.holder(of: initial, others: [other], app: settings, menu: nil) == "the global shortcut “New memo”")
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "Save", action: nil, keyEquivalent: "b")
+        item.keyEquivalentModifierMask = [.control, .option, .command]
+        menu.items = [item]
+        #expect(ShortcutClash.holder(of: initial, others: [], app: settings, menu: menu) == "the menu item “Save”")
+    }
+
+    /// The menu keeps showing a key the app's shortcut gave up until it next opens.
+    @Test func aMenuItemStillShowingAKeyItsShortcutGaveUpHoldsNothing() {
+        let (settings, _) = settings()
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "Duplicate Memo", action: nil, keyEquivalent: "b")
+        item.keyEquivalentModifierMask = [.control, .option, .command]
+        menu.items = [item]
+        #expect(ShortcutClash.holder(of: hotkey(.b, [.control, .option, .command]), others: [], app: settings, menu: menu) == nil)
+    }
+
+    /// The arrow in an empty pill: New Memo is cleared, then ⌘N is recorded as a global hotkey.
+    @Test func aClearedShortcutIsNotRestoredOntoAGlobalHotkey() {
+        let (settings, _) = settings()
+        settings.setKeys([], for: .newMemo)
+        let globals = [GlobalHotkey(title: "New memo", chord: hotkey(.n, [.command]))]
+        #expect(settings.restore(.newMemo, globals: globals)
+            == "Default not restored. ⌘N is used by the global shortcut “New memo”.")
+        #expect(settings.keys(for: .newMemo).isEmpty)
+        #expect(settings.restore(.newMemo, globals: [GlobalHotkey(title: "New memo", chord: nil)]) == nil)
+        #expect(settings.keys(for: .newMemo) == [KeyCombo("n", [.command])])
+    }
+
+    /// Reset to Default on a changed shortcut: any one of its defaults being a hotkey leaves it as it is.
+    @Test func resetToDefaultLeavesAShortcutWhoseDefaultIsAGlobalHotkey() {
+        let (settings, _) = settings()
+        settings.setKeys([KeyCombo("F2", [])], for: .sidePane)
+        let globals = [GlobalHotkey(title: "Show or hide Memos", chord: hotkey(.period, [.command]))]
+        #expect(settings.restore(.sidePane, globals: globals) != nil)
+        #expect(settings.keys(for: .sidePane) == [KeyCombo("F2", [])])
+        #expect(settings.restore(.sidePane, globals: []) == nil)
+        #expect(settings.isDefault(.sidePane))
+    }
+
+    @Test func recordingAndRestoringAgreeOnWhatAGlobalHotkeyHolds() {
+        let globals = [GlobalHotkey(title: "New memo", chord: hotkey(.n, [.command]))]
+        #expect(ShortcutClash.holder(of: KeyCombo("n", [.command]), globals: globals) == "the global shortcut “New memo”")
+        #expect(ShortcutClash.holder(of: KeyCombo("n", [.shift, .command]), globals: globals) == nil)
     }
 
     @Test func editorKeymapCoversEveryEditorShortcut() {

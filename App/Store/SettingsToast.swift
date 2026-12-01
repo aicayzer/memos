@@ -40,19 +40,24 @@ struct SettingsToast: Equatable, Identifiable {
 
 /// The toast at the foot of the Settings window.
 struct SettingsToastHost: View {
+    /// How far up the window the toast reaches.
+    @Binding var height: CGFloat
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let margin: CGFloat = 12
 
     var body: some View {
         ZStack {
             if let toast = model.settingsToast {
                 card(toast)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 + Self.margin }
                     .id(toast.id)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .task(id: toast.id) { await present(toast) }
             }
         }
-        .padding(12)
+        .padding(Self.margin)
         .animation(.easeOut(duration: 0.2), value: model.settingsToast?.id)
     }
 
@@ -91,7 +96,7 @@ struct SettingsToastHost: View {
     private func present(_ toast: SettingsToast) async {
         AccessibilityNotification.Announcement(toast.message).post()
         guard toast.fades else { return }
-        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        do { try await Task.sleep(for: .seconds(4)) } catch { return }
         if model.settingsToast?.id == toast.id { model.settingsToast = nil }
     }
 }

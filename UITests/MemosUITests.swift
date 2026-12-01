@@ -411,12 +411,16 @@ final class MemosUITests: XCTestCase {
         let remove = settings.buttons.matching(identifier: "Remove Shortcut").element(boundBy: 2)
         XCTAssertTrue(remove.waitForExistence(timeout: 5), settings.debugDescription)
         XCTAssertFalse(settings.buttons["Restore Default"].exists)
+        let defaultKey = settings.buttons["⌘N"]
+        XCTAssertTrue(defaultKey.exists, settings.debugDescription)
         remove.click()
         let restore = settings.buttons["Restore Default"]
         XCTAssertTrue(restore.waitForExistence(timeout: 5), settings.debugDescription)
+        XCTAssertFalse(defaultKey.exists, settings.debugDescription)
         attach(app, name: "Cleared shortcut")
         restore.click()
-        XCTAssertTrue(restore.waitForNonExistence(timeout: 5), settings.debugDescription)
+        XCTAssertTrue(defaultKey.waitForExistence(timeout: 5), settings.debugDescription)
+        XCTAssertFalse(restore.exists, settings.debugDescription)
         attach(app, name: "Restored shortcut")
     }
 

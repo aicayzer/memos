@@ -10,22 +10,28 @@ struct SettingsView: View {
     /// The empty box a key is being typed into, below one of a shortcut's others.
     @State private var adding: ShortcutRow?
     @State private var hovered: ShortcutRow.ID?
+    @State private var toastHeight: CGFloat = 0
+    /// The toast saying a default wasn't restored, taken down once one is.
+    @State private var refusal: SettingsToast.ID?
 
     private static let tabHeight: CGFloat = 560
 
     private var hasShortcut: Bool { globalShortcut != nil }
 
+    /// The room the toast takes at the foot of the window, kept clear so it covers no setting.
+    private var toastRoom: CGFloat { model.settingsToast == nil ? 0 : toastHeight }
+
     var body: some View {
         TabView {
-            Tab("General", systemImage: "gearshape") { general.frame(height: Self.tabHeight) }
-            Tab("Appearance", systemImage: "paintbrush") { appearance.frame(height: Self.tabHeight) }
+            Tab("General", systemImage: "gearshape") { scrolling(general) }
+            Tab("Appearance", systemImage: "paintbrush") { scrolling(appearance) }
             Tab("Storage", systemImage: "externaldrive") { storage }
-            Tab("Shortcuts", systemImage: "keyboard") { shortcuts.frame(height: Self.tabHeight) }
-            Tab("About", systemImage: "info.circle") { about.frame(height: Self.tabHeight) }
+            Tab("Shortcuts", systemImage: "keyboard") { scrolling(shortcuts) }
+            Tab("About", systemImage: "info.circle") { scrolling(about) }
         }
         .frame(width: 460)
         .tint(model.accentColor)
-        .overlay(alignment: .bottom) { SettingsToastHost() }
+        .overlay(alignment: .bottom) { SettingsToastHost(height: $toastHeight) }
         // Good news read by nobody is stale the next time Settings opens.
         .onDisappear { if model.settingsToast?.fades == true { model.settingsToast = nil } }
         // Otherwise the always-on-top memo window covers it.
@@ -39,6 +45,11 @@ struct SettingsView: View {
         // Opened from the panel while another app is in front, Settings would open behind it.
         .onAppear { NSApp.activate(); login.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in login.refresh() }
+    }
+
+    private func scrolling(_ tab: some View) -> some View {
+        tab.contentMargins(.bottom, toastRoom, for: .scrollContent)
+            .frame(height: Self.tabHeight)
     }
 
     private var general: some View {
@@ -271,14 +282,15 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .scrollDisabled(true)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, toastRoom)
     }
 
     private var shortcuts: some View {
         let conflicts = model.shortcuts.conflicts
         return Form {
             Section("Global Shortcuts") {
-                globalRow("Show or hide Memos", .toggleWindow, $globalShortcut)
-                globalRow("New memo", .newMemo, $newMemoShortcut)
+                globalRow(.toggleWindow, $globalShortcut)
+                globalRow(.newMemo, $newMemoShortcut)
             }
             Section {
                 ForEach(model.shortcuts.rows(for: Shortcut.app, adding: adding)) { row($0, conflicts: conflicts) }
@@ -312,10 +324,19 @@ struct SettingsView: View {
 
     private static let globalNames: [KeyboardShortcuts.Name] = [.toggleWindow, .newMemo]
 
+    private static func title(of name: KeyboardShortcuts.Name) -> String {
+        name == .toggleWindow ? "Show or hide Memos" : "New memo"
+    }
+
+    /// The global hotkeys, but for the one asking when it is one of them.
+    private static func globals(except name: KeyboardShortcuts.Name? = nil) -> [GlobalHotkey] {
+        globalNames.filter { $0 != name }.map { GlobalHotkey(title: title(of: $0), chord: KeyboardShortcuts.getShortcut(for: $0)) }
+    }
+
     private func globalRow(
-        _ title: String, _ name: KeyboardShortcuts.Name, _ shortcut: Binding<KeyboardShortcuts.Shortcut?>
+        _ name: KeyboardShortcuts.Name, _ shortcut: Binding<KeyboardShortcuts.Shortcut?>
     ) -> some View {
-        LabeledContent(title) {
+        LabeledContent(Self.title(of: name)) {
             KeyRecorder(
                 label: shortcut.wrappedValue?.description,
                 conflict: nil,
@@ -331,13 +352,34 @@ struct SettingsView: View {
     }
 
     private func restoreGlobal(_ name: KeyboardShortcuts.Name, into shortcut: Binding<KeyboardShortcuts.Shortcut?>) {
-        // Two hotkeys on one chord would leave one of them dead, as recording refuses too.
-        guard !Self.globalNames.contains(where: { $0 != name && KeyboardShortcuts.getShortcut(for: $0) == name.initialShortcut }) else {
-            NSSound.beep()
+        guard let initial = name.initialShortcut else { return }
+        if let holder = ShortcutClash.holder(of: initial, others: Self.globals(except: name), app: model.shortcuts, menu: NSApp.mainMenu) {
+            refuse(ShortcutClash.refusal(KeyCombo(hotkey: initial)?.label ?? initial.description, usedBy: holder))
             return
         }
         KeyboardShortcuts.reset(name)
         shortcut.wrappedValue = KeyboardShortcuts.getShortcut(for: name)
+        clearRefusal()
+    }
+
+    private func restore(_ shortcut: Shortcut) {
+        adding = nil
+        if let message = model.shortcuts.restore(shortcut, globals: Self.globals()) {
+            refuse(message)
+        } else {
+            clearRefusal()
+        }
+    }
+
+    private func refuse(_ message: String) {
+        NSSound.beep()
+        let toast = SettingsToast(kind: .warning, message: message)
+        refusal = toast.id
+        model.settingsToast = toast
+    }
+
+    private func clearRefusal() {
+        if model.settingsToast?.id == refusal { model.settingsToast = nil }
     }
 
     /// A global hotkey takes its key before any window sees it, so it cannot be one the system, the app's
@@ -346,10 +388,8 @@ struct SettingsView: View {
     private func recordGlobal(
         _ event: NSEvent, for name: KeyboardShortcuts.Name, into shortcut: Binding<KeyboardShortcuts.Shortcut?>
     ) -> Bool {
-        guard let recorded = KeyboardShortcuts.Shortcut(event: event), let combo = KeyCombo(event: event), combo.isHotkey,
-              !recorded.isTakenBySystem, NSApp.mainMenu.flatMap(combo.menuItem(in:)) == nil,
-              !Self.globalNames.contains(where: { $0 != name && KeyboardShortcuts.getShortcut(for: $0) == recorded }),
-              !Shortcut.allCases.contains(where: { model.shortcuts.keys(for: $0).contains(combo) })
+        guard let recorded = KeyboardShortcuts.Shortcut(event: event), KeyCombo(event: event)?.isHotkey == true,
+              ShortcutClash.holder(of: recorded, others: Self.globals(except: name), app: model.shortcuts, menu: NSApp.mainMenu) == nil
         else { return false }
         KeyboardShortcuts.setShortcut(recorded, for: name)
         shortcut.wrappedValue = recorded
@@ -372,14 +412,10 @@ struct SettingsView: View {
                     conflict: row.key.flatMap { Self.others(sharing: $0, with: row.shortcut, in: conflicts) },
                     recordsOnAppear: row.isAdded,
                     // A box being added is not the shortcut left empty, so it has no default to bring back.
-                    onRestore: row.isAdded || row.shortcut.defaultKeys.isEmpty ? nil : {
-                        adding = nil
-                        model.shortcuts.reset(row.shortcut)
-                    }
+                    onRestore: row.isAdded || row.shortcut.defaultKeys.isEmpty ? nil : { restore(row.shortcut) }
                 ) { event in
-                    // The global hotkey takes its chord before the menu could, so no shortcut may share it.
                     guard let recorded = KeyCombo(event: event), recorded.isShortcut,
-                          !Self.globalNames.contains(where: { KeyboardShortcuts.getShortcut(for: $0) == KeyboardShortcuts.Shortcut(event: event) }) else { return false }
+                          ShortcutClash.holder(of: recorded, globals: Self.globals()) == nil else { return false }
                     adding = nil
                     model.shortcuts.record(recorded, in: row)
                     return true
@@ -406,10 +442,7 @@ struct SettingsView: View {
                     model.shortcuts.clear(row)
                 }
             }
-            Button("Reset to Default") {
-                adding = nil
-                model.shortcuts.reset(row.shortcut)
-            }
+            Button("Reset to Default") { restore(row.shortcut) }
                 .disabled(model.shortcuts.isDefault(row.shortcut))
         }
     }

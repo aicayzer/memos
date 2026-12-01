@@ -16,7 +16,7 @@ struct AppCommands: Commands {
             item(.newMemo)
             item(.duplicate)
             item(.delete)
-            item(.favorite, title: model.current?.favorite == true ? "Unfavorite Memo" : "Favorite Memo")
+            item(.favorite, title: Shortcut.favorite.menuTitles[model.current?.favorite == true ? 1 : 0])
             Divider()
             item(.browse)
             item(.back).disabled(!model.history.canGoBack)
@@ -100,7 +100,7 @@ struct AppCommands: Commands {
                 .disabled(model.current == nil)
             item(.palette)
             Toggle("Formatting Bar", isOn: Binding(get: { !model.formatBarHidden }, set: { model.formatBarHidden = !$0 }))
-            item(.sidePane, title: model.sidePane ? "Hide Side Pane" : "Show Side Pane")
+            item(.sidePane, title: Shortcut.sidePane.menuTitles[model.sidePane ? 1 : 0])
         }
         CommandGroup(before: .windowArrangement) {
             Toggle("Always on Top", isOn: $model.floating)

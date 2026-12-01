@@ -95,6 +95,7 @@
 		D42346F4E760F67DD344F70D /* ImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C185894181BD202E13069EE3 /* ImageStore.swift */; };
 		D90FCB2AA012118C547929E9 /* MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E9A9A5B456F8BF4E3235589 /* MarkdownDocument.swift */; };
 		D97535DF9DF705316CF2A764 /* MemoFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED67DF72CB9F59C43C3D3A9B /* MemoFile.swift */; };
+		DCBEC67DAD2F9B89A29C807F /* ShortcutClash.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BB8C6F654DD55DC92224988 /* ShortcutClash.swift */; };
 		DCF77F61CB3A394133FD7A7F /* OverlaySearchField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92EA905B164821C4F7D97061 /* OverlaySearchField.swift */; };
 		E57BDB3A38D57B4E61168090 /* Hotkeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDAAB701DEDB68675A9CF639 /* Hotkeys.swift */; };
 		E90E1E62C388755F6757E683 /* Controls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8DF8E3D5DA593A9DCD23C17 /* Controls.swift */; };
@@ -170,6 +171,7 @@
 		7323BF1DD493AD1A13B1C56A /* MemosUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MemosUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7551119FC8448D84284945CB /* StoreChangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreChangeTests.swift; sourceTree = "<group>"; };
 		7B0563CDCB30A3EF9BD37792 /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
+		7BB8C6F654DD55DC92224988 /* ShortcutClash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutClash.swift; sourceTree = "<group>"; };
 		7C3A035C50905967B389C3E4 /* LibraryWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryWatcher.swift; sourceTree = "<group>"; };
 		80104140CA2F4D6865F8DA64 /* SidebarInitialWidth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarInitialWidth.swift; sourceTree = "<group>"; };
 		84F15876092AE4444B4305FC /* MemoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoStore.swift; sourceTree = "<group>"; };
@@ -325,6 +327,7 @@
 				4F22224F5D6D601AA05F118D /* Overlay.swift */,
 				92EA905B164821C4F7D97061 /* OverlaySearchField.swift */,
 				37CA2C61606EFE9D2CF07C73 /* PaletteView.swift */,
+				7BB8C6F654DD55DC92224988 /* ShortcutClash.swift */,
 				6E162F8F4756E2EA22E83E98 /* Shortcuts.swift */,
 				80104140CA2F4D6865F8DA64 /* SidebarInitialWidth.swift */,
 				EDA9C9F8E917B0816065D8A3 /* SidePane.swift */,
@@ -691,6 +694,7 @@
 				1278A41881A967DF564DF844 /* PaletteView.swift in Sources */,
 				B5C22EA0AE1DC92612B47FED /* SettingsToast.swift in Sources */,
 				6C2F561B9E219E580F173198 /* SettingsView.swift in Sources */,
+				DCBEC67DAD2F9B89A29C807F /* ShortcutClash.swift in Sources */,
 				3452F057291ADD4BEB2D8C06 /* Shortcuts.swift in Sources */,
 				C5FA205EFDD709B35C5A109E /* SidePane.swift in Sources */,
 				404F1B7378EAAF151921087F /* SidebarInitialWidth.swift in Sources */,
