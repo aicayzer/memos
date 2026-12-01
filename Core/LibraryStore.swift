@@ -794,7 +794,8 @@ actor LibraryStore: MemoStore, ImageStore {
     // MARK: Conversion between files
 
     /// A fresh directory is used every time. Retired files are recovery snapshots, never input to a later
-    /// toggle, so notes deleted in either mode cannot come back on the next conversion. From Marfa, the
+    /// toggle, so notes deleted in either mode cannot come back on the next conversion. A `parent` given while
+    /// the memos are already files copies them into another folder there. From Marfa, the
     /// memos come from the copy alone, so this works offline unless an image's bytes are not held or a text is on
     /// its way for a memo the copy no longer shows.
     func convert(toMarkdown enabled: Bool, parent: URL? = nil, bookmark: Data? = nil) async throws -> StorageStatus {
@@ -803,7 +804,11 @@ actor LibraryStore: MemoStore, ImageStore {
         }
         return try locked {
             let source = try active()
-            if source.markdown == enabled { return statusOf(source) }
+            if source.markdown == enabled, !enabled || parent == nil { return statusOf(source) }
+            // A library inside the one it replaces would be lost with it when the previous folder is thrown away.
+            if source.markdown, let parent, Self.isWithin(parent, directory(source)) {
+                throw StorageError.invalid("Choose a folder outside your current Markdown folder. Nothing has changed.")
+            }
             let sourceEntries = try entries(at: source)
             let fingerprint = try fingerprints(source, from: sourceEntries)
             let folder = directory(source)
@@ -859,7 +864,8 @@ actor LibraryStore: MemoStore, ImageStore {
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         }
         let staging = base.appending(path: ".memos-preparing-\(generation.uuidString.lowercased())")
-        let destination = base.appending(path: "memos-\(generation.uuidString.lowercased().prefix(8))")
+        // A folder the person chose shows its name, so it is a plain one. Libraries inside the app are never named to them.
+        let destination = enabled ? Self.unusedFolder(in: base) : base.appending(path: "memos-\(generation.uuidString.lowercased().prefix(8))")
         guard !FileManager.default.fileExists(atPath: destination.path) else { throw StorageError.invalid("The destination already exists. Choose another folder.") }
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
         // Only this attempt's uncommitted staging is removed. The source and any completed generation
@@ -892,6 +898,23 @@ actor LibraryStore: MemoStore, ImageStore {
         observed.removeAll()
         settled = nil
         return statusOf(committed)
+    }
+
+    /// "Memos" in `parent`, or the first of "Memos 2", "Memos 3" and so on that nothing there has taken.
+    private static func unusedFolder(in parent: URL) -> URL {
+        var folder = parent.appending(path: "Memos")
+        var number = 1
+        // Reads the entry itself, so a link that leads nowhere also takes its name.
+        while (try? FileManager.default.attributesOfItem(atPath: folder.path)) != nil {
+            number += 1
+            folder = parent.appending(path: "Memos \(number)")
+        }
+        return folder
+    }
+
+    private static func isWithin(_ url: URL, _ folder: URL) -> Bool {
+        url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            .starts(with: folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
     }
 
     // MARK: Images

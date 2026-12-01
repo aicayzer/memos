@@ -486,7 +486,7 @@ final class SliceStandIn: Sendable {
         #expect(editor.text == "")
         editor.type("Typed in the feed\n")
         #expect(await model.flush())
-        #expect(model.storageNotice == nil)
+        #expect(model.textWarning == nil)
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed in the feed\n"])
         #expect(try await body(memo.id, in: store) == "In the library\n")
 
@@ -494,7 +494,7 @@ final class SliceStandIn: Sendable {
         await model.setMarfaPlace(.library)
         #expect(model.current?.id == memo.id)
         #expect(editor.text == "In the library\n")
-        #expect(model.storageNotice == nil)
+        #expect(model.textWarning == nil)
     }
 
     /// The save before the change can keep an edit apart; its notice outlasts the change.
@@ -512,7 +512,7 @@ final class SliceStandIn: Sendable {
 
         await model.setMarfaPlace(.feed)
         #expect(model.storageError == nil)
-        #expect(model.storageNotice == "This memo changed elsewhere. Your edits are in a separate memo; the external version is unchanged.")
+        #expect(model.textWarning == "This memo changed elsewhere. Your edits are in a separate memo; the external version is unchanged.")
         #expect(try await body(memo.id, in: store) == "Changed in another app\n")
         let kept = try #require(try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], tier: .library)).rows
             .first { $0.properties["body"]?.string == "Changed here\n" })
@@ -541,7 +541,7 @@ final class SliceStandIn: Sendable {
         #expect(shown.id != memo.id)
         #expect(shown.markdown == "In the library\nTyped meanwhile\n")
         #expect(editor.text == "In the library\nTyped meanwhile\n")
-        #expect(model.storageNotice == "You typed in a memo from your library while the place changed. Your text is in a new memo in your feed, and the memo in your library is unchanged.")
+        #expect(model.textWarning == "You typed in a memo from your library while the place changed. Your text is in a new memo in your feed, and the memo in your library is unchanged.")
         #expect(try await store.list(matching: nil).map(\.markdown) == ["In the library\nTyped meanwhile\n"])
         #expect(try await body(memo.id, in: store) == "In the library\n")
     }

@@ -25,6 +25,9 @@ struct SettingsView: View {
         }
         .frame(width: 460)
         .tint(model.accentColor)
+        .overlay(alignment: .bottom) { SettingsToastHost() }
+        // Good news read by nobody is stale the next time Settings opens.
+        .onDisappear { if model.settingsToast?.fades == true { model.settingsToast = nil } }
         // Otherwise the always-on-top memo window covers it.
         .background(WindowReader {
             #if DEBUG
@@ -282,7 +285,7 @@ struct SettingsView: View {
             } header: {
                 Text("Memos")
             } footer: {
-                Text("Click to change, the cross to remove, hover a row to add a key.")
+                Text("Click to change, the cross to remove, the arrow to restore, hover a row to add a key.")
             }
             Section {
                 ForEach(model.shortcuts.rows(for: Shortcut.editor, adding: adding)) { row($0, conflicts: conflicts) }
@@ -321,9 +324,20 @@ struct SettingsView: View {
                     KeyboardShortcuts.setShortcut(nil, for: name)
                     shortcut.wrappedValue = nil
                     if !hasShortcut && !model.showInDock && !model.menuBarItem { model.menuBarItem = true }
-                }
+                },
+                onRestore: name.initialShortcut == nil ? nil : { restoreGlobal(name, into: shortcut) }
             )
         }
+    }
+
+    private func restoreGlobal(_ name: KeyboardShortcuts.Name, into shortcut: Binding<KeyboardShortcuts.Shortcut?>) {
+        // Two hotkeys on one chord would leave one of them dead, as recording refuses too.
+        guard !Self.globalNames.contains(where: { $0 != name && KeyboardShortcuts.getShortcut(for: $0) == name.initialShortcut }) else {
+            NSSound.beep()
+            return
+        }
+        KeyboardShortcuts.reset(name)
+        shortcut.wrappedValue = KeyboardShortcuts.getShortcut(for: name)
     }
 
     /// A global hotkey takes its key before any window sees it, so it cannot be one the system, the app's
@@ -356,7 +370,9 @@ struct SettingsView: View {
                 KeyRecorder(
                     label: row.key?.label,
                     conflict: row.key.flatMap { Self.others(sharing: $0, with: row.shortcut, in: conflicts) },
-                    recordsOnAppear: row.isAdded
+                    recordsOnAppear: row.isAdded,
+                    // A box being added is not the shortcut left empty, so it has no default to bring back.
+                    restorable: !row.isAdded && !row.shortcut.defaultKeys.isEmpty
                 ) { event in
                     // The global hotkey takes its chord before the menu could, so no shortcut may share it.
                     guard let recorded = KeyCombo(event: event), recorded.isShortcut,
@@ -367,6 +383,9 @@ struct SettingsView: View {
                 } onClear: {
                     adding = nil
                     model.shortcuts.clear(row)
+                } onRestore: {
+                    adding = nil
+                    model.shortcuts.reset(row.shortcut)
                 } onCancel: {
                     adding = nil
                 }

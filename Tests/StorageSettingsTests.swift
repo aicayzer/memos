@@ -298,6 +298,19 @@ import Testing
         #expect(one.message == "Memos can keep a copy of your memo on this Mac, so you can keep writing. 1 change hasn't reached Marfa, and Sign Out Without Copying deletes it. Your notes in Marfa don't change.")
     }
 
+    // MARK: Results
+
+    @Test func aMoveIntoMarfaThatKeptTextApartWaitsToBeRead() {
+        let clean = SettingsToast.movedToMarfa(keptApart: 0)
+        #expect(clean.kind == .success && clean.fades)
+        #expect(clean.message == "Your memos are in Marfa. Changes are sent whenever Marfa can be reached.")
+        let one = SettingsToast.movedToMarfa(keptApart: 1)
+        #expect(one.kind == .warning && !one.fades)
+        #expect(one.message == "Your memos are in Marfa. Changes are sent whenever Marfa can be reached. 1 memo was different in Marfa, so Marfa's version stays and your text is in a separate memo.")
+        #expect(SettingsToast.movedToMarfa(keptApart: 3).message.contains(" 3 memos were different in Marfa"))
+        #expect(!SettingsToast(kind: .failure, message: "No").fades)
+    }
+
     @Test func signingOutAfterTheMemosAreCopiedOffersNoCopy() {
         let clean = SignOutPrompt(memos: 0, unsent: 0, copies: false)
         #expect(clean.copyTitle == nil)
