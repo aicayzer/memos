@@ -293,7 +293,7 @@ struct SeededRandom: RandomNumberGenerator {
     /// Edits, creates and deletes, the editor's conflict answer, an App Intent appending, another app archiving a
     /// memo Marfa took, drains with every verdict (accepted, conflicted, refused, deleted in Marfa, edits and new
     /// memos given up or held back until sent again with the writes held behind them, unanswered while offline, and
-    /// new memos refused), the copy draining by itself before an edit, as the follow does, and the freeze a move
+    /// new memos refused), the copy draining by itself between two edits, as the follow does, and the freeze a move
     /// out reads under, all against one store over a fake copy. Under the freeze every text must be among the memos
     /// a move out copies, or held by Marfa for a memo archived elsewhere, and only a text Marfa hasn't answered for
     /// such a memo may stop the move out. Once Marfa answers everything,
@@ -507,17 +507,25 @@ struct SeededRandom: RandomNumberGenerator {
                 steps.append(held.map { "Marfa holds back new memos as \($0)" } ?? "Marfa stops holding back new memos")
                 createAnswer.withLock { $0 = held ?? .accepted }
             case 17:
-                // The copy's own drain, as the follow runs it, answers without the store settling, so a refusal
-                // can come back between two edits and the edit after it is typed over the text Marfa kept.
+                // The copy's own drain, as the follow runs it, answers an edit without the store settling, so a
+                // refusal can come back between two edits and the edit after it is typed over the text Marfa kept.
+                // The store's drains wait meanwhile, so the copy's drain is the one that answers the first edit.
                 guard let memo else { continue }
-                steps.append("the copy drains by itself")
                 await store.drained()
+                await store.holdDrains(true)
+                let first = typed()
+                steps.append("type \(first) in \(memo.id)")
+                reads[memo.id] = memo.markdown
+                try await save(memo.id, first, expecting: memo.markdown)
+                steps.append("the copy drains by itself")
                 _ = try await fake.copy.queue.drain()
-                guard let shown = try await store.get(memo.id)?.markdown else { continue }
-                let text = typed()
-                steps.append("type \(text) in \(memo.id)")
-                reads[memo.id] = shown
-                try await save(memo.id, text, expecting: shown)
+                if let shown = try await store.get(memo.id)?.markdown {
+                    let text = typed()
+                    steps.append("type \(text) in \(memo.id)")
+                    reads[memo.id] = shown
+                    try await save(memo.id, text, expecting: shown)
+                }
+                await store.holdDrains(false)
             default:
                 steps.append("pause")
                 await Task.yield()
