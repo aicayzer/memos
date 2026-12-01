@@ -1403,6 +1403,65 @@ final class Flag: Sendable {
         #expect(await other.notSent(otherID) == nil)
     }
 
+    private static func page(_ items: [Item]) -> MarfaMemoStore.CopyCalls {
+        var calls = MarfaMemoStore.CopyCalls.copy
+        calls.bin = { _, cursor in
+            // Two pages, so the second is asked for.
+            cursor == nil ? BinPage(items: Array(items.prefix(1)), nextCursor: "next")
+                          : BinPage(items: Array(items.dropFirst()), nextCursor: nil)
+        }
+        return calls
+    }
+
+    @Test func theTrashListsDeletedMemosOfThePlaceAndRestoresThroughTheQueue() async throws {
+        let old = MarfaFixture.item("Binned before\n", state: .trashed)
+        let elsewhere = MarfaFixture.item("In the feed\n", tier: .feed, state: .trashed)
+        let note = MarfaFixture.item("Deleted here\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [note], calls: Self.page([old, elsewhere]))
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: note.id))
+        let oldID = try #require(UUID(uuidString: old.id))
+        // Still on its way to Marfa, so only the copy shows it in the Trash.
+        await store.holdDrains(true)
+        try await store.delete(id)
+
+        #expect(try await store.trashed().map(\.memo.markdown) == ["Deleted here\n", "Binned before\n"])
+
+        try await store.restore(id)
+        #expect(try await store.list(matching: nil).map(\.id) == [id])
+        // Marfa still lists it until it takes the restore.
+        try await store.restore(oldID)
+        #expect(try await store.trashed().isEmpty)
+        #expect(try await fake.copy.queue.all().filter { $0.kind == .restoreItem }.map(\.itemId) == [id.marfaID, oldID.marfaID])
+        await store.holdDrains(false)
+        await store.drained()
+        await #expect(throws: StorageError.self) { try await store.deletePermanently(id) }
+        await store.close()
+    }
+
+    @Test func theTrashSaysWhenItCannotBeRead() async throws {
+        var calls = MarfaMemoStore.CopyCalls.copy
+        calls.bin = { _, _ in throw MarfaFixture.offline }
+        let (store, _, cache) = try await MarfaFixture.store(calls: calls)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        await #expect { _ = try await store.trashed() } throws: {
+            ($0 as? StorageError)?.errorDescription?.contains("Try again when you're online") == true
+        }
+        await store.close()
+    }
+
+    @Test func aRestoreMarfaRefusesIsToldAndLetGo() async throws {
+        let old = MarfaFixture.item("Purged meanwhile\n", state: .trashed)
+        let (store, fake, cache) = try await MarfaFixture.store(calls: Self.page([old]))
+        defer { try? FileManager.default.removeItem(at: cache) }
+        fake.verdict = { $0.kind == .restoreItem ? .refused(Refusal(reason: "not_found", code: "item_not_found", message: "Gone.")) : .accepted }
+        try await store.restore(try #require(UUID(uuidString: old.id)))
+        await store.drained()
+        #expect(await store.status().problem != nil)
+        #expect(try await !fake.copy.queue.all().contains { $0.kind == .restoreItem })
+        await store.close()
+    }
+
     @Test func deletingARefusedMemoLetsGoOfItsWrites() async throws {
         let (store, fake, cache, id) = try await refusedMemo(Self.refusals[0])
         defer { try? FileManager.default.removeItem(at: cache) }

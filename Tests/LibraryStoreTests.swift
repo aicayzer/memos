@@ -24,7 +24,6 @@ import Testing
             return destination
         })
         let memo = try await store.create(markdown: "Into the Trash \(UUID().uuidString)\n")
-        #expect(try await store.removal(of: memo.id) == .permanent)
         let folder = try await store.convert(toMarkdown: true, parent: root).location
         #expect(try await store.removal(of: memo.id) == .trash)
         let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "md" })
@@ -33,6 +32,8 @@ import Testing
         try await store.delete(memo.id)
 
         #expect(try await store.list(matching: nil).isEmpty)
+        // The Mac's Trash holds it, so the app has none to show.
+        #expect(try await store.trashed().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         let destination = try #require(trashed.withLock { $0.first })
         #expect(destination.pathComponents.contains(".Trash"))
@@ -54,19 +55,96 @@ import Testing
         #expect(try await store.get(memo.id)?.markdown == "Stays\n")
     }
 
-    @Test func theWordsForDeletingFollowTheStorage() {
-        for mode in [StorageStatus.Mode.marfa, .markdown] {
-            let removal = mode.removal
-            #expect(removal.title == "Move to Trash")
-            #expect(removal.confirmation == "Move to Trash")
-            #expect(removal.question("Groceries") == "Move \u{201C}Groceries\u{201D} to Trash?")
-            #expect(removal.explanation == "You can restore it from the Trash.")
+    @Test func theWordsForDeletingSayWhetherItCanComeBack() {
+        #expect(Removal.trash.confirmation == "Move to Trash")
+        #expect(Removal.trash.question("Groceries") == "Move \u{201C}Groceries\u{201D} to Trash?")
+        #expect(Removal.trash.explanation == "You can restore it from the Trash.")
+        #expect(Removal.permanent.confirmation == "Delete")
+        #expect(Removal.permanent.question("Groceries") == "Delete \u{201C}Groceries\u{201D}?")
+        #expect(Removal.permanent.explanation == "This memo will be deleted permanently.")
+        #expect(Shortcut.delete.title == "Move to Trash")
+    }
+
+    private static let png = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+
+    @Test func aDeletedMemoIsKeptAndRestored() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reference = try await store.save(Self.png)
+        let made = try await store.create(markdown: "# Kept\n\n![](\(reference.path))\n")
+        let memo = try await store.setFavorite(made.id, true)
+        let other = try await store.create(markdown: "Other\n")
+        #expect(try await store.removal(of: memo.id) == .trash)
+
+        try await store.delete(memo.id)
+
+        #expect(try await store.list(matching: nil).map(\.id) == [other.id])
+        #expect(try await store.list(matching: "Kept").isEmpty)
+        #expect(try await store.get(memo.id) == nil)
+        #expect(try await store.trashed().map(\.memo) == [memo])
+        // A move away and back leaves the Trash, and the image comes back with its memo even if the library lost it.
+        _ = try await store.convert(toMarkdown: true, parent: root)
+        #expect(try await store.trashed().isEmpty)
+        _ = try await store.convert(toMarkdown: false)
+        try FileManager.default.removeItem(at: #require(await store.url(for: reference.path)))
+        #expect(try await store.trashed().map(\.memo) == [memo])
+
+        try await store.restore(memo.id)
+
+        #expect(try await store.trashed().isEmpty)
+        #expect(try await store.get(memo.id) == memo)
+        #expect(try Data(contentsOf: #require(await store.url(for: reference.path))) == Self.png)
+        await #expect(throws: MemoStoreError.self) { try await store.restore(memo.id) }
+    }
+
+    @Test func theTrashDropsWhatHasBeenThereThirtyDaysWhenTheStoreOpens() async throws {
+        let (_, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "store.json")
+        let day: TimeInterval = 24 * 60 * 60
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func opened(after days: Double) -> LibraryStore {
+            let date = start.addingTimeInterval(days * day)
+            return LibraryStore(fileURL: file, now: { date })
         }
-        let inside = StorageStatus.Mode.inside.removal
-        #expect(inside.title == "Delete Memo")
-        #expect(inside.confirmation == "Delete")
-        #expect(inside.question("Groceries") == "Delete \u{201C}Groceries\u{201D}?")
-        #expect(inside.explanation == "This memo will be deleted permanently.")
+        let first = opened(after: 0)
+        let reference = try await first.save(Self.png)
+        let old = try await first.create(markdown: "Old\n\n![](\(reference.path))\n")
+        let recent = try await first.create(markdown: "Recent\n")
+        try await first.delete(old.id)
+        try await opened(after: 10).delete(recent.id)
+        let images = file.appendingPathExtension("trash-images").appending(path: reference.path)
+        #expect(try await opened(after: 29).trashed().map(\.id) == [recent.id, old.id])
+        #expect(FileManager.default.fileExists(atPath: images.path))
+
+        // Opening the store is enough; nothing has to look at the Trash.
+        _ = try await opened(after: 31).list(matching: nil)
+
+        let kept = try MemoFile.decodeTrash(Data(contentsOf: file.appendingPathExtension("trash.json")))
+        #expect(kept.map(\.id) == [recent.id])
+        #expect(!FileManager.default.fileExists(atPath: images.path))
+    }
+
+    @Test func aMemoDeletedFromTheTrashIsGone() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try await store.create(markdown: "First\n")
+        let second = try await store.create(markdown: "Second\n")
+        try await store.delete(first.id)
+        try await store.delete(second.id)
+        try await store.deletePermanently(first.id)
+        #expect(try await store.trashed().map(\.id) == [second.id])
+        #expect(try await store.list(matching: nil).isEmpty)
+    }
+
+    @Test func aTrashThatCannotBeReadStopsADeleteAndNotTheLibrary() async throws {
+        let (store, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let memo = try await store.create(markdown: "Stays\n")
+        try Data("not json".utf8).write(to: root.appending(path: "store.json.trash.json"))
+        #expect(try await store.list(matching: nil).map(\.id) == [memo.id])
+        await #expect(throws: (any Error).self) { try await store.delete(memo.id) }
+        #expect(try await store.get(memo.id) != nil)
     }
 
     @Test func unscopedStoreUsesPathWithoutResolvingAppBookmark() async throws {

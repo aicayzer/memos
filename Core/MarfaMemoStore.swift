@@ -162,6 +162,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         var fill: @Sendable (WorkingCopy, MarfaPlace, MarfaPlace.Tier) async throws -> Void
         var spentKeyCandidates: @Sendable (WorkingCopy) async throws -> [QueuedWrite] = { try await $0.queue.all() }
 
+        /// One page of the memos Marfa holds in its Trash, which only the server can answer.
+        var bin: @Sendable (WorkingCopy, String?) async throws -> BinPage = {
+            try await $0.items.bin(type: MarfaPlace.noteType, after: $1, limit: 100)
+        }
+
         static let copy = CopyCalls(
             sliceTier: { try await $0.status().sliceTier },
             fill: { copy, place, tier in
@@ -776,6 +781,49 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         await publishCountThenDrain()
     }
 
+    // MARK: Trash
+
+    /// A delete still on its way shows only in the copy; every other is read from Marfa, so listing needs it.
+    func trashed() async throws -> [TrashedMemo] {
+        var items = try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], states: [.trashed], tier: place.marfaTier)).rows
+        do {
+            var cursor: String?
+            repeat {
+                let page = try await calls.bin(copy, cursor)
+                items += page.items
+                cursor = page.nextCursor
+            } while cursor != nil
+        } catch let error as MarfaError where error.isKeyRefusal {
+            throw StorageError.invalid("Sign in again to see the Trash.")
+        } catch {
+            marfaLog.error("trash: \(error.localizedDescription, privacy: .public)")
+            throw StorageError.invalid("Memos can't reach the Trash right now. Try again when you're online.")
+        }
+        // Marfa lists a memo until it has taken the restore.
+        let restoring = Set(try await queued().filter { $0.kind == .restoreItem && Self.answer($0.verdict) == .unanswered }
+            .compactMap(\.itemId))
+        var seen = restoring
+        return items.compactMap { item -> TrashedMemo? in
+            guard item.type == MarfaPlace.noteType, item.tier == place.marfaTier, item.state == .trashed,
+                  seen.insert(item.id).inserted, let memo = memo(of: item) else { return nil }
+            return TrashedMemo(memo: memo, trashedAt: Self.date(item.trashedAt) ?? item.updatedDate ?? memo.updatedAt)
+        }.sorted { $0.trashedAt > $1.trashedAt }
+    }
+
+    func restore(_ id: Memo.ID) async throws {
+        try await withWritableText {
+            _ = try await copy.items.restore(id.marfaID)
+            observed[id] = nil
+            await publishCountThenDrain()
+        }
+        notify()
+    }
+
+    /// Destroying an item takes a power Memos doesn't ask for at sign-in.
+    func deletePermanently(_ id: Memo.ID) async throws {
+        throw StorageError.invalid("Memos can't delete this memo permanently.")
+    }
+
     private func writable() throws {
         guard !frozen, !closed else { throw StorageError.invalid("Memos is moving your memos. Try again when it finishes.") }
     }
@@ -1120,7 +1168,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 break
             }
         }
-        let binned = queue?.filter { Self.deletedAlready($0.kind, $0.verdict) } ?? []
+        let binned = queue?.filter { Self.deletedAlready($0.kind, $0.verdict) || Self.refusedRestore($0) } ?? []
         if !frozen, !binned.isEmpty {
             await beginTextMutation()
             await letGo(binned)
@@ -1141,6 +1189,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private static func deletedAlready(_ kind: WriteKind, _ verdict: Verdict?) -> Bool {
         guard kind == .deleteItem, case .refused(let refusal)? = verdict else { return false }
         return isGone(refusal)
+    }
+
+    /// A restore Marfa refused changed nothing and holds no text, so it is told once and let go of.
+    private static func refusedRestore(_ write: QueuedWrite) -> Bool {
+        guard write.kind == .restoreItem, case .refused? = write.verdict else { return false }
+        return true
     }
 
     /// Keeps each edit Marfa won't hold as a new memo, then lets go of the memo's texts Marfa refused, and of those

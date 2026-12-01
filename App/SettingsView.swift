@@ -343,7 +343,7 @@ struct SettingsView: View {
     }
 
     private func row(_ row: ShortcutRow, conflicts: [KeyCombo: [Shortcut]]) -> some View {
-        LabeledContent(row.isFirst ? model.title(of: row.shortcut) : "") {
+        LabeledContent(row.isFirst ? row.shortcut.title : "") {
             HStack(spacing: 6) {
                 if row.key != nil {
                     Button { adding = ShortcutRow(shortcut: row.shortcut, index: row.index + 1, key: nil, isAdded: true) } label: {

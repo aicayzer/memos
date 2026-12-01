@@ -273,6 +273,20 @@ import Testing
         #expect(await store.list(matching: nil).map(\.markdown) == ["Open, edited\n"])
     }
 
+    @Test func theTrashKeepsTheTextOnScreenAndGivesItBack() async throws {
+        let (model, store, editor) = await model("Open\n")
+        let opened = try #require(model.current)
+        // Typed, and not yet saved.
+        editor.type("Open, edited\n")
+        await model.delete(opened)
+        let kept = try await model.trashedMemos()
+        #expect(kept.map(\.memo.markdown) == ["Open, edited\n"])
+        try await model.restoreFromTrash(opened.id)
+        await model.settle()
+        #expect(await store.list(matching: nil).contains { $0.id == opened.id })
+        #expect(try await model.trashedMemos().isEmpty)
+    }
+
     @Test func deletingTheLastMemoLeavesAnEmptyOne() async throws {
         let (model, store, editor) = await model("Only one\n")
         let only = try #require(model.current)

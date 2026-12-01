@@ -62,9 +62,11 @@ struct SidePane: View {
                                             Task { await model.toggleFavorite(memo) }
                                         }
                                         Divider()
-                                        Button(model.removal.title, systemImage: "trash", role: .destructive) {
+                                        Button(Shortcut.delete.title, systemImage: "trash", role: .destructive) {
                                             Task { await model.deleteMemo(memo) }
                                         }
+                                        // Menus drop a symbol unless asked to keep it.
+                                        .labelStyle(.titleAndIcon)
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityAddTraits(memo.id == model.current?.id ? .isSelected : [])

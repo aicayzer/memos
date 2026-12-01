@@ -467,11 +467,6 @@ final class AppModel {
         }
     }
 
-    /// How deleting reads in menus and the palette, which follows where the memos are kept.
-    var removal: Removal { storageStatus?.mode.removal ?? .permanent }
-
-    func title(of shortcut: Shortcut) -> String { shortcut == .delete ? removal.title : shortcut.title }
-
     /// Where deleting this memo would put it, which the confirmation promises.
     private func removal(of id: Memo.ID) async throws -> Removal {
         guard let library = store as? LibraryStore else { return .permanent }
@@ -513,6 +508,8 @@ final class AppModel {
     /// The delete itself, once it is agreed. Deleting the open memo shows what followed it in browse order;
     /// deleting another leaves the open one alone.
     func delete(_ memo: Memo) async {
+        // The Trash keeps the text as typed, so what is on screen is saved first.
+        if current?.id == memo.id, !(await flush()) { return }
         // Nothing may write this memo again: a save in flight would put it back.
         let wasOpen = current?.id == memo.id
         if wasOpen { dropPendingSave() }
@@ -537,6 +534,17 @@ final class AppModel {
             report(error)
         }
         await ImageSweep.run(store: store, images: images, alsoKeeping: [current?.markdown].compactMap(\.self))
+    }
+
+    func trashedMemos() async throws -> [TrashedMemo] { try await store.trashed() }
+
+    func restoreFromTrash(_ id: Memo.ID) async throws {
+        try await store.restore(id)
+        storeChanged()
+    }
+
+    func deleteFromTrash(_ id: Memo.ID) async throws {
+        try await store.deletePermanently(id)
     }
 
     private func dropPendingSave() {

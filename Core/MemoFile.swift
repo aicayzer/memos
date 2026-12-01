@@ -10,8 +10,20 @@ enum MemoFile {
         try encoder.encode(File(memos: memos))
     }
 
+    static func decodeTrash(_ data: Data) throws -> [TrashedMemo] {
+        try decoder.decode(TrashFile.self, from: data).trash
+    }
+
+    static func encodeTrash(_ trash: [TrashedMemo]) throws -> Data {
+        try encoder.encode(TrashFile(trash: trash))
+    }
+
     private struct File: Codable {
         var memos: [Memo]
+    }
+
+    private struct TrashFile: Codable {
+        var trash: [TrashedMemo]
     }
 
     // Whole seconds would tie memos made within one, and the order is read back from the file every time.

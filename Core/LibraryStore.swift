@@ -68,6 +68,14 @@ actor LibraryStore: MemoStore, ImageStore {
     private let removeCopy: Remover
     private let openStore: Opener
     private let trash: Trasher
+    private let now: @Sendable () -> Date
+    private var purgedAtOpen = false
+    /// How long the library kept inside Memos keeps a deleted memo.
+    static let trashDays = 30
+    // Beside the library the app started with rather than a generation, so a change of storage leaves the Trash
+    // where it was, with its own copies of the images its memos show.
+    private var trashFile: URL { originalFile.appendingPathExtension("trash.json") }
+    private var trashImages: URL { originalFile.appendingPathExtension("trash-images") }
     private var root: URL { originalFile.deletingLastPathComponent() }
     private var manifestURL: URL { originalFile.appendingPathExtension("storage.json") }
     private var marfaCache: URL { root.appending(path: "marfa-cache") }
@@ -135,7 +143,8 @@ actor LibraryStore: MemoStore, ImageStore {
          refill: @escaping Refiller = { try await $0.refill(tier: $1) },
          remove: @escaping Remover = { try await WorkingCopy.remove(store: $0, confirming: $1) },
          open: @escaping Opener = { try await MarfaMemoStore.open(place: $0, server: $1, cache: $2) },
-         trash: @escaping Trasher = { try LibraryStore.moveToTrash($0) }) {
+         trash: @escaping Trasher = { try LibraryStore.moveToTrash($0) },
+         now: @escaping @Sendable () -> Date = { .now }) {
         originalFile = fileURL
         self.useSecurityScope = useSecurityScope
         self.settleTime = settleTime
@@ -145,6 +154,7 @@ actor LibraryStore: MemoStore, ImageStore {
         removeCopy = remove
         openStore = open
         self.trash = trash
+        self.now = now
     }
 
     static func moveToTrash(_ url: URL) throws -> URL? {
@@ -600,6 +610,7 @@ actor LibraryStore: MemoStore, ImageStore {
     }
 
     func list(matching query: String?) async throws -> [Memo] {
+        purgeAtOpen()
         if let marfa = try await marfaStore() { return try await marfa.list(matching: query) }
         return try locked {
             let needle = query?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -674,7 +685,7 @@ actor LibraryStore: MemoStore, ImageStore {
     /// Where deleting `id` would put it. A memo Marfa refused to create is only in the queue, so it has no Trash.
     func removal(of id: Memo.ID) async throws -> Removal {
         if let marfa = try await marfaStore() { return try await marfa.isOnlyHere(id) ? .permanent : .trash }
-        return try locked { try committed().markdown ? .trash : .permanent }
+        return .trash
     }
 
     func delete(_ id: Memo.ID) async throws {
@@ -690,9 +701,93 @@ actor LibraryStore: MemoStore, ImageStore {
                     _ = try trash(entry.url)
                 }
             } else {
+                // Into the Trash first, so a stop between the two writes leaves the memo in both, never in neither.
+                var kept = try trashEntries().filter { $0.id != id }
+                try copyImages(of: entry.memo.markdown, from: directory(location), to: trashImages)
+                kept.append(TrashedMemo(memo: entry.memo, trashedAt: Self.milliseconds(now())))
+                try writeTrash(kept)
                 try MemoFile.encode(all.filter { $0.memo.id != id }.map(\.memo)).write(to: URL(fileURLWithPath: location.path), options: .atomic)
             }
             observed[id] = nil
+        }
+    }
+
+    // MARK: Trash
+
+    func trashed() async throws -> [TrashedMemo] {
+        if let marfa = try await marfaStore() { return try await marfa.trashed() }
+        return try locked {
+            let location = try active()
+            guard !location.markdown else { return [] }
+            let memos = try entries(at: location).map(\.memo)
+            return try trashEntries().filter { !memos.contains($0.memo) }.sorted { $0.trashedAt > $1.trashedAt }
+        }
+    }
+
+    func restore(_ id: Memo.ID) async throws {
+        if let marfa = try await marfaStore() { return try await marfa.restore(id) }
+        try locked {
+            let location = try active()
+            var kept = try trashEntries()
+            guard !location.markdown, let entry = kept.first(where: { $0.id == id }) else { throw MemoStoreError.missing(id) }
+            try copyImages(of: entry.memo.markdown, from: trashImages, to: directory(location))
+            let memos = try entries(at: location).map(\.memo)
+            if !memos.contains(entry.memo) {
+                var memo = entry.memo
+                // A different memo under the same ID is never written over.
+                if memos.contains(where: { $0.id == id }) {
+                    memo = Memo(id: .memoID(), markdown: memo.markdown, favorite: memo.favorite,
+                                createdAt: memo.createdAt, updatedAt: memo.updatedAt)
+                }
+                try insert(memo, at: location)
+            }
+            kept.removeAll { $0.id == id }
+            try writeTrash(kept)
+        }
+    }
+
+    func deletePermanently(_ id: Memo.ID) async throws {
+        if let marfa = try await marfaStore() { return try await marfa.deletePermanently(id) }
+        try locked { try writeTrash(try trashEntries().filter { $0.id != id }) }
+    }
+
+    /// Drops what has been in the Trash too long, once each time the store is opened. A Trash that can't be read
+    /// never stops the library.
+    private func purgeAtOpen() {
+        guard !purgedAtOpen else { return }
+        purgedAtOpen = true
+        do { _ = try locked { try trashEntries() } }
+        catch { storageLog.error("trash: \(error.localizedDescription, privacy: .public)") }
+    }
+
+    /// What the Trash keeps, dropping what has been there too long. Runs under the lock.
+    private func trashEntries() throws -> [TrashedMemo] {
+        guard FileManager.default.fileExists(atPath: trashFile.path) else { return [] }
+        let all = try MemoFile.decodeTrash(Data(contentsOf: trashFile))
+        let cutoff = now().addingTimeInterval(-Double(Self.trashDays) * 24 * 60 * 60)
+        let kept = all.filter { $0.trashedAt > cutoff }
+        if kept.count != all.count { try writeTrash(kept) }
+        return kept
+    }
+
+    private func writeTrash(_ kept: [TrashedMemo]) throws {
+        try MemoFile.encodeTrash(kept).write(to: trashFile, options: .atomic)
+        let folder = trashImages.appending(path: ImageReference.folder)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        let used = kept.reduce(into: Set<String>()) { $0.formUnion(ImageReference.references(in: $1.memo.markdown)) }
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        where !used.contains("\(ImageReference.folder)/\(name)") {
+            try FileManager.default.removeItem(at: folder.appending(path: name))
+        }
+    }
+
+    /// Copies the images a memo shows that `destination` doesn't have. One already missing stays missing.
+    private func copyImages(of markdown: String, from source: URL, to destination: URL) throws {
+        for path in ImageReference.references(in: markdown) {
+            let from = source.appending(path: path), to = destination.appending(path: path)
+            guard FileManager.default.fileExists(atPath: from.path), !FileManager.default.fileExists(atPath: to.path) else { continue }
+            try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: from, to: to)
         }
     }
 

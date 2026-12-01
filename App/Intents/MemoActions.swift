@@ -129,7 +129,7 @@ struct UnfavoriteMemoIntent: AppIntent {
 
 struct DeleteMemoIntent: AppIntent {
     static let title: LocalizedStringResource = "Delete Memo"
-    static let description = IntentDescription("Moves a memo to the Trash, or deletes it permanently if memos are kept inside Memos.")
+    static let description = IntentDescription("Moves a memo to the Trash.")
 
     @Parameter(title: "Memo") var memo: MemoEntity
 

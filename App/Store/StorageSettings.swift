@@ -240,6 +240,7 @@ struct StorageSettingsView: View {
 
     @Environment(AppModel.self) private var model
     @State private var requested: StorageStatus.Mode?
+    @State private var showingTrash = false
     @State private var signIn: SignInRequest?
     @State private var signedInTo: URL?
     @State private var move: PendingMove?
@@ -308,6 +309,9 @@ struct StorageSettingsView: View {
         } message: { (pending: PendingSignOut) in
             Text(pending.prompt.message)
         }
+        .sheet(isPresented: $showingTrash) {
+            TrashSheet(deletes: content.trashDeletes)
+        }
         .sheet(item: $signIn, onDismiss: signInDismissed) { request in
             MarfaSignInSheet(address: request.address, purpose: request.purpose) { server in
                 signedInTo = request.purpose == .move ? server : nil
@@ -372,6 +376,11 @@ struct StorageSettingsView: View {
                     Button("Choose…") { Task { chosenFolder = await model.chooseMarkdownFolder() } }
                         .disabled(!content.choosable)
                 }
+            }
+            if content.showsTrash {
+                Button("View Trash…") { showingTrash = true }
+                    .disabled(model.convertingStorage)
+                    .accessibilityIdentifier("viewTrash")
             }
             if let error = model.storageError {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
