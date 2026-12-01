@@ -322,6 +322,41 @@ final class Flag: Sendable {
         }
     }
 
+    /// Marfa bins the images attached to a memo with it, so a delete that finds its item already in the bin, or gone,
+    /// has done what it was for: it is no problem, no change left unsent, and leaves the queue.
+    @Test func aDeleteOfAnItemAlreadyInTheBinIsNoProblem() async throws {
+        let seeded = MarfaFixture.item("Binned in another app\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        let other = try await store.create(markdown: "Gone from Marfa\n")
+        await store.drained()
+        fake.verdict = { write in
+            guard write.kind == .deleteItem else { return .accepted }
+            return write.itemId == seeded.id ? .refused(MarfaFixture.gone) : .refused(Refusal(reason: "not_found", code: "not_found"))
+        }
+        try await store.delete(id)
+        try await store.delete(other.id)
+        await store.drained()
+        await store.drained()
+        let status = await store.status()
+        #expect(status.problem == nil)
+        #expect(status.stuck.isEmpty)
+        #expect(status.unsent == 0)
+        #expect(try await store.copy.queue.all().filter { $0.kind == .deleteItem }.isEmpty)
+
+        // A delete refused for any other reason is still told.
+        let kept = try await store.create(markdown: "Kept by Marfa\n")
+        await store.drained()
+        fake.verdict = { write in
+            write.kind == .deleteItem ? .refused(Refusal(reason: "forbidden", code: "forbidden", message: "Deleting isn't allowed.")) : .accepted
+        }
+        try await store.delete(kept.id)
+        await store.drained()
+        #expect(await store.status().problem == "Marfa didn't accept a change: Deleting isn't allowed.")
+        #expect(await store.status().stuck == [.refused: 1])
+    }
+
     @Test func twoMemosEditedBeforeADrainBothArrive() async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
         defer { try? FileManager.default.removeItem(at: cache) }

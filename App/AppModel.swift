@@ -362,6 +362,28 @@ final class AppModel {
         }
     }
 
+    /// A place change leaves the open memo where it is in Marfa, so the window moves to a memo the new place shows
+    /// instead of editing one the store no longer holds. Text typed during the change never reached the store, so it
+    /// becomes a memo of the new place.
+    func followPlace(from old: MarfaPlace.Tier, to new: MarfaPlace.Tier) async {
+        guard let open = current else { return }
+        do {
+            guard try await store.get(open.id) == nil else { return }
+            let live = try await editor.snapshot()
+            guard current?.id == open.id else { return }
+            if live != open.markdown {
+                show(try await store.create(markdown: live))
+                storageNotice = "You typed in a memo from your \(old.rawValue) while the place changed. Your text is in a new memo in your \(new.rawValue), and the memo in your \(old.rawValue) is unchanged."
+            } else if let next = try await store.list(matching: nil).first {
+                show(next)
+            } else {
+                show(try await store.create(markdown: ""))
+            }
+        } catch {
+            report(error)
+        }
+    }
+
     /// A memo deleted in Marfa while it had changes here comes back as a new memo; the open memo and the
     /// history follow it like a conversion's new IDs.
     func followRecreatedMemos() async {

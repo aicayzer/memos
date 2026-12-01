@@ -1085,7 +1085,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         let refused = refusedCreate ? (try? await refusedMemos()) ?? [:] : [:]
         // A frozen copy is being read by a conversion, which keeps the lost edits itself before it reads.
         let kept = frozen ? (problems: [], told: []) : await keepLostEdits()
-        let left = (try? await copy.queue.all()).map { Set($0.map(\.id)) }
+        let queue = try? await copy.queue.all()
+        let left = queue.map { Set($0.map(\.id)) }
         for verdict in report.verdicts {
             // A held edit whose text is in a new memo is told there, and one withdrawn because Marfa took a later
             // edit typed over it isn't told at all. One still in the queue is told here.
@@ -1095,6 +1096,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             case .conflicted?:
                 problems.append("This memo changed in Marfa while you were editing it. Marfa kept both versions, and your edit is in a separate memo.")
             case .refused(let refusal)?:
+                if Self.deletedAlready(verdict.kind, verdict.verdict) { continue }
                 // A memo Marfa refused is told once, by its create; the writes that waited on it were refused with it.
                 if let id = verdict.itemId.flatMap(UUID.init(uuidString:)), let memo = refused[id]?.memo {
                     if verdict.kind == .createItem {
@@ -1112,6 +1114,12 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 break
             }
         }
+        let binned = queue?.filter { Self.deletedAlready($0.kind, $0.verdict) } ?? []
+        if !frozen, !binned.isEmpty {
+            await beginTextMutation()
+            await letGo(binned)
+            endTextMutation()
+        }
         problems = kept.problems + problems
         // Writes that waited on a refused one are refused after it, so the first problem is the cause. It stays
         // until a newer one replaces it, since a later clean drain doesn't undo it.
@@ -1120,6 +1128,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     private static func isGone(_ refusal: Refusal) -> Bool {
         refusal.trashed || refusal.code == "not_found" || refusal.reason == "not_found"
+    }
+
+    /// A delete Marfa refused because the item is already in the bin or gone, as when the memo it was attached to took
+    /// it there, has done what it was for.
+    private static func deletedAlready(_ kind: WriteKind, _ verdict: Verdict?) -> Bool {
+        guard kind == .deleteItem, case .refused(let refusal)? = verdict else { return false }
+        return isGone(refusal)
     }
 
     /// Keeps each edit Marfa won't hold as a new memo, then lets go of the memo's texts Marfa refused, and of those
@@ -1349,6 +1364,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .blocked(.credentialRefused, _)?: return .signIn
         case .blocked(.keySpent, _)?: return nil
         case .refused?, .blocked?, .dead?:
+            if deletedAlready(write.kind, write.verdict) { return nil }
             if isTagOrImage(write), !(write.itemId.map(refused.contains) ?? false) { return .tagsOrImages }
             if case .refused? = write.verdict { return .refused }
             return .heldBack
