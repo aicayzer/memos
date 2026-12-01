@@ -2,13 +2,13 @@
 
 ## Requirements
 
-Xcode 27 or later, XcodeGen, Node.js and pnpm.
+macOS 27 and Xcode 27 or later, XcodeGen, Node.js and pnpm. `editor/package.json` pins the pnpm version, and `.github/workflows/ci.yml` sets the Node.js major version that CI uses.
 
 ## Build and run
 
 - `scripts/build_and_run.sh` builds and opens the isolated Debug app (Memos Dev). `--build-only` skips opening it, and `--verify` also checks that it stays running.
-- `xcodegen generate` regenerates `Memos.xcodeproj` from `project.yml`. Commit both.
-- In `editor/`: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
+- `xcodegen generate` regenerates `Memos.xcodeproj` from `project.yml`. Commit both. Use a current XcodeGen release: CI uses the copy on the worker or installs the latest Homebrew release, and an older release such as 2.46.0 writes different `LastUpgradeCheck` and scheme attributes, which CI rejects as a difference.
+- In `editor/`: `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm build`. `pnpm format` fixes formatting.
 
 The app build bundles the editor offline. The pre-build script rebuilds it only when a file in `editor/` is newer than `editor/dist/index.html`, so several `xcodebuild` calls in one run build it once.
 
@@ -82,11 +82,11 @@ A test that needs another app in front, such as the global shortcut test, activa
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on GitHub-hosted workers on pull requests, on every push to `main` and by hand with `workflow_dispatch`. A public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly; the Swift sources are not scanned.
+`.github/workflows/ci.yml` runs on GitHub-hosted workers on pull requests, on every push to `main` and by hand with `workflow_dispatch`. A public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly, and starts no run for a change to only Markdown, `LICENSE` or `.codex/`; the Swift sources are not scanned. `.github/workflows/release.yml` publishes the GitHub Release for a `vX.Y.Z` tag, as [RELEASING.md](RELEASING.md) describes.
 
 | Job | Runs on | What it checks |
 | --- | --- | --- |
-| `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff of a pull request. A change to only prose, `design/`, `marfa/`, `.codex/` or `.gitignore` runs no lane below. A push or a manual run always runs every lane. |
+| `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff of a pull request. A change to only `README.md`, `AGENTS.md`, `CLAUDE.md`, `DEVELOPMENT.md`, `RELEASING.md`, `.codex/` or `.gitignore` runs no lane below. A push or a manual run always runs every lane. |
 | `Editor` | Linux | Format, typecheck, tests and build of `editor/` |
 | `App` | macOS | Checks the generated project, builds the Debug app and runs the `Full` plan. Starts when `Editor` passes. |
 | `UI` | macOS | Builds the Debug app and runs the `UI` plan in its own hosted session, without `StorageSettingsUITests`. Starts when `Editor` passes, beside `App`. |
@@ -103,7 +103,6 @@ CI never retries a test: a test that fails fails the run. A flaky test gets an i
 
 ### Run times
 
-- In runs from 31 October to 29 November 2026, prose changes took under 20 seconds and `Editor` under 30 seconds.
-- In runs sampled on 30 November 2026, when CI still ran the Storage screenshots and pull requests still built Release, `UI` took 17 to 20 minutes with a p90 of 18.4 minutes, and some runs stopped at the 20-minute limit. The Storage screenshots took about 5 to 7 minutes of that. A build plus the unit and window tests took about 7 to 15 minutes. The Release build took 11 to 22 minutes.
+- In three runs on 1 December 2026, after the lanes began to run side by side, `App` took 14 minutes, `UI` 16 to 19 minutes and `Release build` (on the two runs that built it) 16 to 21 minutes, so a full run takes about as long as its slowest lane. `Editor` takes under a minute, and a prose-only change runs no lane.
 - The limits are 30 minutes for `UI` and `App` and 40 minutes for `Release build`.
 - The global shortcut test still waits about 10 seconds for each key it sends to another app while Memos takes the key: XCTest waits for the targeted app to become idle, and no setting removes the wait. Keep such keys to a minimum in new tests.
