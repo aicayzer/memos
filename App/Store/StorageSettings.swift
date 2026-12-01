@@ -481,7 +481,6 @@ struct StorageSettingsView: View {
             .buttonStyle(.borderless)
             .menuIndicator(.hidden)
             .fixedSize()
-            .accessibilityLabel("Folder Actions")
             .accessibilityIdentifier("folderActions")
         } label: {
             Label(name, systemImage: "folder").lineLimit(1).truncationMode(.middle)
