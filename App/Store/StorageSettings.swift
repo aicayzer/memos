@@ -133,7 +133,7 @@ extension AppModel {
     /// Chooses whether Memos shows the notes in the Library or the Feed, and where new memos go. Nothing moves in
     /// Marfa. Memos that leave the view stay in Marfa, and any text still on its way to them is sent.
     func setMarfaPlace(_ tier: MarfaPlace.Tier) async {
-        guard !convertingStorage, let library = store as? LibraryStore, storageStatus?.marfa?.tier != tier else { return }
+        guard !convertingStorage, let library = store as? LibraryStore, let old = storageStatus?.marfa?.tier, old != tier else { return }
         convertingStorage = true
         defer { convertingStorage = false }
         guard await flush() else { return }
@@ -141,6 +141,7 @@ extension AppModel {
         storageNotice = nil
         do {
             storageStatus = try await library.setPlace(tier)
+            await followPlace(from: old, to: tier)
             didConvertStorage()
         } catch { storageError = error.localizedDescription }
         marfaStatus = await library.marfaStatus()

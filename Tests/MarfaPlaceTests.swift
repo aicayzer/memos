@@ -304,4 +304,75 @@ final class SliceStandIn: Sendable {
         #expect(try await store.list(matching: nil).map(\.id) == [memo.id])
         #expect(try await store.get(memo.id)?.markdown == "Too long\n")
     }
+
+    // MARK: The open memo
+
+    @MainActor
+    private func model(_ store: LibraryStore) throws -> (AppModel, FakeEditor, UserDefaults, String) {
+        let suite = "marfa-place-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let editor = FakeEditor()
+        let model = AppModel(store: store, images: FakeImageStore(), defaults: defaults, editor: editor,
+                             presentError: { Issue.record($0) })
+        return (model, editor, defaults, suite)
+    }
+
+    private func body(_ id: Memo.ID, in store: LibraryStore) async throws -> String? {
+        try await store.marfaStore()?.copy.items.get(id.marfaID)?.properties["body"]?.string
+    }
+
+    /// The memo open when the place changes stays in the old place, so the window moves to one the new place shows
+    /// instead of saving the next edit as a new memo and saying the original was deleted.
+    @MainActor @Test func theWindowLeavesTheOpenMemoWhenThePlaceChanges() async throws {
+        let (store, root) = try await library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, editor, defaults, suite) = try model(store)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memo = try await store.create(markdown: "In the library\n")
+        await model.start()
+        #expect(model.current?.id == memo.id)
+
+        await model.setMarfaPlace(.feed)
+        #expect(model.storageError == nil)
+        let shown = try #require(model.current)
+        #expect(shown.id != memo.id)
+        #expect(editor.text == "")
+        editor.type("Typed in the feed\n")
+        #expect(await model.flush())
+        #expect(model.storageNotice == nil)
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed in the feed\n"])
+        #expect(try await body(memo.id, in: store) == "In the library\n")
+
+        // Back in the library, the window moves to the library's memo, which kept its text.
+        await model.setMarfaPlace(.library)
+        #expect(model.current?.id == memo.id)
+        #expect(editor.text == "In the library\n")
+        #expect(model.storageNotice == nil)
+    }
+
+    /// Text typed while the place changes never reached the store, so it becomes a memo of the new place, and the
+    /// notice says where each text is.
+    @MainActor @Test func textTypedWhileThePlaceChangesBecomesAMemoOfTheNewPlace() async throws {
+        let typing = Mutex<(@MainActor () -> Void)?>(nil)
+        let (store, root) = try await library(refill: { _, _ in
+            let type = typing.withLock { $0 }
+            await MainActor.run { type?() }
+        })
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, editor, defaults, suite) = try model(store)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memo = try await store.create(markdown: "In the library\n")
+        await model.start()
+        typing.withLock { $0 = { editor.type("In the library\nTyped meanwhile\n") } }
+
+        await model.setMarfaPlace(.feed)
+        #expect(model.storageError == nil)
+        let shown = try #require(model.current)
+        #expect(shown.id != memo.id)
+        #expect(shown.markdown == "In the library\nTyped meanwhile\n")
+        #expect(editor.text == "In the library\nTyped meanwhile\n")
+        #expect(model.storageNotice == "You typed in a memo from your library while the place changed. Your text is in a new memo in your feed, and the memo in your library is unchanged.")
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["In the library\nTyped meanwhile\n"])
+        #expect(try await body(memo.id, in: store) == "In the library\n")
+    }
 }
