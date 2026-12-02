@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = MemoPanel(content: MainView().environment(model), restoresFrame: !Self.isTestHost)
         panel.keys = { [model] in model.shortcuts.windowKeys }
         panel.perform = { [model] in model.perform($0) }
-        panel.onRequestClose = { [model] in await model.flush() }
+        panel.onRequestClose = { [model] in await model.flushForLeaving(.close) }
         self.panel = panel
         model.attach(panel)
         if !Self.isTestHost,
@@ -134,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {
-            sender.reply(toApplicationShouldTerminate: await model.flush())
+            sender.reply(toApplicationShouldTerminate: await model.flushForLeaving(.quit))
         }
         return .terminateLater
     }

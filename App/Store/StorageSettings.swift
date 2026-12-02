@@ -206,7 +206,14 @@ extension AppModel {
               let place = status.marfa ?? status.retiredMarfa else { return }
         convertingStorage = true
         defer { convertingStorage = false }
-        guard await flush() else { return }
+        // Without copying, text the store can't take goes to a file, so the sign-out isn't held up by it.
+        var savedAside: URL?
+        if copying {
+            guard await flush() else { return }
+        } else if !(await flush(answeringUnavailable: true)) {
+            guard hasUnsavedText else { return }
+            do { savedAside = try keepUnsavedAside() } catch { failSettingsAction(error.localizedDescription); return }
+        }
         beginSettingsAction()
         do {
             if status.mode == .marfa, copying {
@@ -225,7 +232,8 @@ extension AppModel {
             var outcome: SignOutOutcome?
             if let server = URL(string: place.server) { outcome = try await MarfaAccount.signOut(server: server) }
             marfaOwnerName = nil
-            settingsToast = SettingsToast.signedOut(outcome)
+            settingsToast = SettingsToast.signedOut(outcome, savedAside: savedAside != nil)
+            if let savedAside { revealRecovered(savedAside) }
         } catch { failSettingsAction(MarfaAccount.message(for: error)) }
         await refreshStorage()
     }

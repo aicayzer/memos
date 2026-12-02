@@ -31,13 +31,17 @@ struct SettingsToast: Equatable, Identifiable {
     var fades: Bool { kind == .success }
 
     /// Says what a sign-out did. Memos claims the sign-in ended at Marfa only when Marfa's answers proved it.
-    static func signedOut(_ outcome: SignOutOutcome?) -> SettingsToast {
+    /// Text the store couldn't take and that went to a file is a reason to read the toast, so it stays until dismissed.
+    static func signedOut(_ outcome: SignOutOutcome?, savedAside: Bool = false) -> SettingsToast {
+        let aside = " Text that couldn\u{2019}t be saved is in a file in Unsaved Text."
         switch outcome {
         case .notConfirmed, .nothingKept:
-            SettingsToast(kind: .warning,
-                          message: "Signed out of Marfa on this Mac. Marfa may still list Little Memos as a connected app. To end its access, disconnect it in Marfa.")
+            return SettingsToast(kind: .warning,
+                                 message: "Signed out of Marfa on this Mac. Marfa may still list Little Memos as a connected app. To end its access, disconnect it in Marfa."
+                                    + (savedAside ? aside : ""))
         case .endedAtServer, nil:
-            SettingsToast(kind: .success, message: "Signed out of Marfa.")
+            return savedAside ? SettingsToast(kind: .warning, message: "Signed out of Marfa." + aside)
+                : SettingsToast(kind: .success, message: "Signed out of Marfa.")
         }
     }
 

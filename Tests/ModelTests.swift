@@ -79,6 +79,59 @@ import Testing
         #expect(model.unavailable == nil)
     }
 
+    private func awayModel(typing text: String) async throws -> (AppModel, AwayStore, ChangeableStore, FakeEditor, URL) {
+        let memos = ChangeableStore([Memo(id: UUID(), markdown: "Kept", favorite: false, createdAt: .now, updatedAt: .now)])
+        let store = AwayStore(memos, away: false)
+        let defaults = UserDefaults(suiteName: "model-leaving-tests")!
+        defaults.removePersistentDomain(forName: "model-leaving-tests")
+        let editor = FakeEditor()
+        let model = AppModel(store: store, images: FakeImageStore(), defaults: defaults, editor: editor, presentError: { _ in })
+        await model.start()
+        await store.set(away: true)
+        editor.type(text)
+        await model.settle()
+        #expect(model.unavailable == "Sign in.")
+        let folder = try temporaryFolder()
+        model.recoveryFolder = folder.appending(path: "Unsaved Text")
+        return (model, store, memos, editor, folder)
+    }
+
+    @Test func quittingWhileTheStoreCantTakeTextSavesItAsAFileThatIsShown() async throws {
+        let (model, store, memos, _, folder) = try await awayModel(typing: "Kept and typed")
+        defer { discard(folder) }
+        var offers: [AppModel.Leaving] = []
+        var revealed: [URL] = []
+        model.offerRecovery = { leaving, _ in offers.append(leaving); return true }
+        model.revealRecovered = { revealed.append($0) }
+        #expect(await model.flushForLeaving(.quit))
+        #expect(offers == [.quit])
+        let file = try #require(revealed.first)
+        #expect(file.deletingLastPathComponent().resolvingSymlinksInPath() == model.recoveryFolder.resolvingSymlinksInPath() && file.pathExtension == "md")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "Kept and typed")
+        // The text is also still in the window, so a store that comes back takes it.
+        await store.set(away: false)
+        model.storeChanged()
+        await model.settle()
+        #expect(await memos.list(matching: nil).map(\.markdown) == ["Kept and typed"])
+    }
+
+    @Test func decliningTheFileKeepsTheAppOpenAndWritesNothing() async throws {
+        let (model, _, _, editor, folder) = try await awayModel(typing: "Kept and typed")
+        defer { discard(folder) }
+        model.offerRecovery = { _, _ in false }
+        #expect(await model.flushForLeaving(.close) == false)
+        #expect(editor.text == "Kept and typed")
+        #expect(!FileManager.default.fileExists(atPath: model.recoveryFolder.path))
+    }
+
+    @Test func leavingWithAWorkingStoreOffersNothing() async throws {
+        let (model, store, _, _, folder) = try await awayModel(typing: "Kept and typed")
+        defer { discard(folder) }
+        await store.set(away: false)
+        model.offerRecovery = { _, _ in Issue.record("offered a file although the text can be saved"); return false }
+        #expect(await model.flushForLeaving(.quit))
+    }
+
     @Test func browseSelectionsAndNavigationDoNotRestoreTheOutgoingEditor() async {
         let (model, _, _) = await model("Existing memo")
         let rows = await model.browseItems("")

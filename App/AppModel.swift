@@ -237,6 +237,16 @@ final class AppModel {
 
     @ObservationIgnored private let presentError: @MainActor (any Error) -> Void
     @ObservationIgnored private let copyText: @MainActor (String) -> Void
+    /// Where text the store can't take is saved as a Markdown file before the app quits or the window closes.
+    @ObservationIgnored var recoveryFolder = URL.applicationSupportDirectory.appending(path: "Unsaved Text")
+    /// Asks whether to save the unsaved text as a file and leave. A test stands in.
+    @ObservationIgnored var offerRecovery: @MainActor (Leaving, URL) async -> Bool = { AppModel.askToSaveAside($0, in: $1) }
+    /// Shows the saved file. A test stands in.
+    @ObservationIgnored var revealRecovered: @MainActor (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+
+    enum Leaving: Sendable {
+        case quit, close
+    }
 
     init(
         store: any MemoStore,
@@ -888,8 +898,10 @@ final class AppModel {
     }
 
     /// `quietly` is for a save nobody asked for: a store that can't take it is told in the window, not in an alert.
+    /// `answeringUnavailable` is for a caller that offers its own way out when the store can't take the text, so the
+    /// failure raises no alert here.
     @discardableResult
-    func flush(quietly: Bool = false) async -> Bool {
+    func flush(quietly: Bool = false, answeringUnavailable: Bool = false) async -> Bool {
         saveTask?.cancel()
         await saveTask?.value
         saveTask = nil
@@ -909,7 +921,53 @@ final class AppModel {
                 return false
             }
         }
-        return await save(quietly: quietly)
+        return await save(quietly: quietly, answeringUnavailable: answeringUnavailable)
+    }
+
+    /// Whether the app may quit or the window close. Text the store can't take is never dropped: the person chooses
+    /// to save it as a Markdown file, which is shown, and then leaves; otherwise everything stays as it is.
+    func flushForLeaving(_ leaving: Leaving) async -> Bool {
+        if await flush(answeringUnavailable: true) { return true }
+        guard unavailable != nil, unsaved != nil else { return false }
+        guard await offerRecovery(leaving, recoveryFolder) else { return false }
+        do {
+            revealRecovered(try keepUnsavedAside())
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    var hasUnsavedText: Bool { unsaved != nil }
+
+    /// Saves the text the store couldn't take as a new Markdown file in the recovery folder. The text stays unsaved
+    /// in the window, so a store that comes back still takes it.
+    @discardableResult
+    func keepUnsavedAside() throws -> URL {
+        guard let text = unsaved else { throw CocoaError(.fileNoSuchFile) }
+        try FileManager.default.createDirectory(at: recoveryFolder, withIntermediateDirectories: true)
+        let stamp = Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false)
+            .timeSeparator(.omitted)).replacingOccurrences(of: "T", with: " ")
+        let base = "\(stamp) \(Memo.fileName(for: Memo.title(for: text)))"
+        var url = recoveryFolder.appending(path: base)
+        var copy = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = recoveryFolder.appending(path: "\(stamp) \(copy) \(Memo.fileName(for: Memo.title(for: text)))")
+            copy += 1
+        }
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private static func askToSaveAside(_ leaving: Leaving, in folder: URL) -> Bool {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Memos can\u{2019}t save your text right now"
+        alert.informativeText = "Save it as a file to keep it. Memos will show you the file, and your text is also still in the memo."
+        alert.addButton(withTitle: leaving == .quit ? "Save as File and Quit" : "Save as File and Close")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func show(_ memo: Memo, recording: Bool = true, keepingCaret: Bool = false) {
@@ -1020,7 +1078,7 @@ final class AppModel {
     }
 
     @discardableResult
-    private func save(quietly: Bool) async -> Bool {
+    private func save(quietly: Bool, answeringUnavailable: Bool = false) async -> Bool {
         guard let id = current?.id, let markdown = unsaved else { return true }
         unsaved = nil
         diagnostics.record(.command, operation: .save)
@@ -1066,7 +1124,7 @@ final class AppModel {
             if case MemoStoreError.unavailable(let words) = error {
                 unavailable = words
                 // An autosave would otherwise raise an alert at every pause in typing.
-                if quietly { return false }
+                if quietly || answeringUnavailable { return false }
             }
             report(error)
             return false
