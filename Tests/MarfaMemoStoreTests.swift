@@ -878,6 +878,25 @@ final class Flag: Sendable {
         #expect(status.stuckLines == lines)
     }
 
+    /// A delete or a restore held for another instance holds no text, and the instance now there never gets it, so
+    /// Settings must not say Memos keeps its text.
+    @Test(.timeLimit(.minutes(1)), arguments: [WriteKind.deleteItem, .restoreItem])
+    func aHeldDeleteOrRestoreIsNotSaidToHoldText(kind: WriteKind) async throws {
+        let seeded = MarfaFixture.item("Confirmed\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: seeded.id))
+        _ = try #require(try await store.get(id))
+        fake.verdict = { $0.kind == kind ? .blocked(reason: .instanceChanged) : .accepted }
+        try await store.delete(id)
+        if kind == .restoreItem { try await store.restore(id) }
+        await store.drained()
+        await store.drained()
+        let lines = await store.status().stuckLines
+        #expect(lines == ["1 change was made for another Marfa instance and won't be sent to the one now there."])
+        #expect(!lines.joined().contains("keeps"))
+    }
+
     @Test func eachReasonChangesCantBeSentIsSaidInWords() {
         func lines(_ stuck: [MarfaStatus.Stuck: Int]) -> [String] {
             MarfaStatus(connection: .following, unsent: 0, problem: nil, stuck: stuck).stuckLines

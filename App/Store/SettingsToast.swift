@@ -47,6 +47,11 @@ struct SettingsToast: Equatable, Identifiable {
         }
     }
 
+    /// A sign-out that stopped after text went to a file: the file is the news.
+    static func notSignedOut(savedAside: Bool) -> SettingsToast {
+        SettingsToast(kind: .warning, message: "Memos didn\u{2019}t sign out of Marfa." + (savedAside ? savedAsideNote : ""))
+    }
+
     static func movedToMarfa(keptApart: Int) -> SettingsToast {
         let moved = "Your memos are in Marfa. Changes are sent whenever Marfa can be reached."
         guard keptApart > 0 else { return SettingsToast(kind: .success, message: moved) }

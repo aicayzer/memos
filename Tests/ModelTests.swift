@@ -1,4 +1,7 @@
 import Foundation
+import Marfa
+import MarfaTesting
+import Synchronization
 import Testing
 @testable import Memos
 
@@ -134,15 +137,90 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: model.recoveryFolder.path))
     }
 
-    @Test func theSavedFileIsNamedWithLocalTime() async throws {
+    /// 12:00 UTC on 1 December 2026 is already 2 December on Kiritimati (UTC+14), a zone no machine running these
+    /// tests is likely to be in, so a stamp in UTC or in the machine's zone fails here.
+    @Test func theSavedFileIsNamedWithTheTimeInTheZoneItIsGivenNotUTC() throws {
+        let noon = try #require(ISO8601DateFormatter().date(from: "2026-12-01T12:00:00Z"))
+        let kiritimati = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
+        #expect(AppModel.recoveryStamp(for: noon, in: kiritimati) == "2026-12-02 020000")
+        #expect(AppModel.recoveryStamp(for: noon, in: try #require(TimeZone(identifier: "UTC"))) == "2026-12-01 120000")
+        #expect(AppModel.recoveryStamp(for: noon, in: try #require(TimeZone(identifier: "Pacific/Pago_Pago"))) == "2026-12-01 010000")
+    }
+
+    @Test func theSavedFileUsesTheStampOfNowInTheMachinesZone() async throws {
         let (model, _, _, _, folder) = try await awayModel(typing: "Kept and typed")
         defer { discard(folder) }
-        let before = Date.now
+        let before = AppModel.recoveryStamp(for: .now, in: .current)
         let file = try model.keepUnsavedAside()
-        let format = Date.FormatStyle(timeZone: .current).year(.defaultDigits).month(.twoDigits).day(.twoDigits)
-        let day = before.formatted(format.locale(Locale(identifier: "en_US_POSIX"))).split(separator: "/")
-        let expected = "\(day[2])-\(day[0])-\(day[1]) "
-        #expect(file.lastPathComponent.hasPrefix(expected) || Calendar.current.component(.second, from: before) > 57)
+        let after = AppModel.recoveryStamp(for: .now, in: .current)
+        let stamp = String(file.lastPathComponent.prefix(17))
+        #expect(stamp >= before && stamp <= after)
+    }
+
+    /// A library in Marfa whose copy stops answering after the window opened on a memo, as a copy does while it fills
+    /// again or after Marfa refuses its key. Text is then typed over the memo, and the store can't take it.
+    private func marfaModel(typing text: String) async throws -> (AppModel, LibraryStore, FakeEditor, URL) {
+        let root = try temporaryFolder()
+        let noteType = try await MarfaFixture.noteType()
+        let failing = Mutex(false)
+        let library = LibraryStore(fileURL: root.appending(path: "store.json"), fill: { _ in }, remove: { _, _ in }, open: { place, _, cache in
+            let store = try MarfaMemoStore(copy: WorkingCopy.fake(items: [], itemTypes: [noteType]).copy, place: place, cache: cache,
+                                           hasServer: true)
+            // Every later opening of the copy is as unreadable as this one, so reconnecting does not heal it.
+            if failing.withLock({ $0 }) { await store.setReadFailure { throw MarfaError.hydrationIncomplete(message: "still filling") } }
+            await store.start()
+            return store
+        })
+        let defaults = UserDefaults(suiteName: "model-sign-out-tests")!
+        defaults.removePersistentDomain(forName: "model-sign-out-tests")
+        let editor = FakeEditor()
+        let model = AppModel(store: library, images: FakeImageStore(), defaults: defaults, editor: editor, presentError: { _ in })
+        await model.start()
+        _ = try await library.convertToMarfa(server: "https://marfa.invalid")
+        model.storeChanged()
+        await model.settle()
+        await model.refreshStorage()
+        try #require(model.current != nil)
+        failing.withLock { $0 = true }
+        await library.reconnectMarfa()
+        _ = try await library.marfaStore()
+        editor.type(text)
+        await model.settle()
+        _ = await model.flushOutcome(answeringUnavailable: true)
+        try #require(model.hasUnsavedText)
+        model.recoveryFolder = root.appending(path: "Unsaved Text")
+        return (model, library, editor, root)
+    }
+
+    @Test func signingOutWithoutCopyingWhileTheStoreCantTakeTextSavesTheTextAndSignsOut() async throws {
+        let (model, library, _, root) = try await marfaModel(typing: "Kept and typed")
+        defer { discard(root) }
+        var revealed: [URL] = []
+        var ended = 0
+        model.revealRecovered = { revealed.append($0) }
+        model.endMarfaSignIn = { _ in ended += 1; return nil }
+        let pending = try #require(await model.prepareSignOut())
+        await model.signOutOfMarfa(pending, copying: false)
+        let file = try #require(revealed.first)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "Kept and typed")
+        #expect(file.deletingLastPathComponent().resolvingSymlinksInPath() == model.recoveryFolder.resolvingSymlinksInPath())
+        #expect(model.settingsToast?.message.contains("in a file in Unsaved Text") == true)
+        #expect(ended == 1)
+        #expect(try await library.status().mode != .marfa)
+    }
+
+    @Test func aSignOutThatStopsAfterTheTextWentToAFileShowsAndNamesTheFile() async throws {
+        let (model, library, _, root) = try await marfaModel(typing: "Kept and typed")
+        defer { discard(root) }
+        var revealed: [URL] = []
+        model.revealRecovered = { revealed.append($0) }
+        model.endMarfaSignIn = { _ in Issue.record("signed out although the writes were never read"); return nil }
+        let read = try #require(await model.prepareSignOut())
+        await model.signOutOfMarfa(PendingSignOut(prompt: read.prompt, writes: nil), copying: false)
+        let file = try #require(revealed.first)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "Kept and typed")
+        #expect(model.settingsToast?.message.contains("in a file in Unsaved Text") == true)
+        #expect(try await library.status().mode == .marfa)
     }
 
     @Test func leavingWithAWorkingStoreOffersNothing() async throws {

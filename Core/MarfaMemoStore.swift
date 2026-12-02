@@ -71,7 +71,7 @@ struct MarfaStatus: Equatable, Sendable {
 
     /// Why a queued change can't go to Marfa, in the order Settings lists them.
     enum Stuck: CaseIterable, Sendable {
-        case refused, tagsOrImages, heldBack, signIn
+        case refused, tagsOrImages, heldBack, heldForOtherInstance, signIn
     }
 
     var connection: Connection
@@ -107,6 +107,10 @@ struct MarfaStatus: Equatable, Sendable {
                 : "Marfa doesn't have \(changes) to memos' tags or images."
             // Memos never releases a held write. A held edit becomes a memo of its own; a held new memo stays as it is.
             case .heldBack: "\(changes) couldn't be sent to Marfa. Memos keeps \(one ? "its" : "their") text on this Mac."
+            // A delete or restore made for another instance holds no text, and never reaches the one now there.
+            case .heldForOtherInstance: one
+                ? "1 change was made for another Marfa instance and won't be sent to the one now there."
+                : "\(changes) were made for another Marfa instance and won't be sent to the one now there."
             case .signIn: one ? "1 change is waiting. Sign in again to send it." : "\(changes) are waiting. Sign in again to send them."
             }
         }
@@ -236,6 +240,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var refreshPause: (@Sendable () async -> Void)?
     /// Nil in the app. A test throws from here to fail a count read.
     private var refreshCountFailure: (@Sendable () throws -> Void)?
+    /// Nil in the app. A test throws `hydrationIncomplete` from here, as a copy that is still filling does.
+    private var readFailure: (@Sendable () throws -> Void)?
     /// Nil in the app. A test throws from here to fail keeping a lost edit as a memo.
     private var keepFailure: (@Sendable () throws -> Void)?
     /// Nil in the app. Called once a superseded refresh is waiting. A caller hops before touching the store.
@@ -589,8 +595,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     /// The core's own words for a copy that can't answer mean nothing to a person, so they are replaced here.
     private func readable<T>(_ operation: () async throws -> T) async throws -> T {
-        do { return try await operation() }
-        catch MarfaError.hydrationIncomplete { throw unreadable }
+        do {
+            if let readFailure { try readFailure() }
+            return try await operation()
+        } catch MarfaError.hydrationIncomplete { throw unreadable }
     }
 
     /// The end of a sentence about a failed fill: the error's own words, except where they speak of the copy.
@@ -1437,6 +1445,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         refreshCountFailure = failure
     }
 
+    /// Sets the test failure that makes the copy unreadable. Nil in the app.
+    func setReadFailure(_ failure: (@Sendable () throws -> Void)?) {
+        readFailure = failure
+    }
+
     /// Sets the test failure for keeping a lost edit. Nil in the app.
     func setKeepFailure(_ failure: (@Sendable () throws -> Void)?) {
         keepFailure = failure
@@ -1538,7 +1551,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                               seen: Set<String>) -> MarfaStatus.Stuck? {
         switch write.verdict {
         case .blocked(.instanceChanged, _)?:
-            return isTagOrImage(write) && !(write.itemId.map(refused.contains) ?? false) ? .tagsOrImages : .heldBack
+            if isTagOrImage(write) && !(write.itemId.map(refused.contains) ?? false) { return .tagsOrImages }
+            return write.kind == .createItem || write.kind == .updateItem ? .heldBack : .heldForOtherInstance
         case .blocked(.credentialRefused, _)?: return .signIn
         case .blocked(.keySpent, _)?: return nil
         case .refused?, .blocked?, .dead?:

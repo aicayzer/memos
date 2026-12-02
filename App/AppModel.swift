@@ -1,4 +1,5 @@
 import AppKit
+import Marfa
 import Observation
 import OSLog
 import SwiftUI
@@ -243,6 +244,8 @@ final class AppModel {
     /// Asks whether to save the unsaved text as a file and leave. A test stands in.
     @ObservationIgnored var offerRecovery: @MainActor (Leaving, URL) async -> Bool = { AppModel.askToSaveAside($0, in: $1) }
     /// Shows the saved file. A test stands in.
+    /// Ends the sign-in at Marfa after a sign-out; a test replaces it so none reaches a server or the keychain.
+    @ObservationIgnored var endMarfaSignIn: @MainActor (URL) async throws -> SignOutOutcome? = { try await MarfaAccount.signOut(server: $0) }
     @ObservationIgnored var revealRecovered: @MainActor (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     enum Leaving: Sendable {
@@ -955,14 +958,19 @@ final class AppModel {
 
     var hasUnsavedText: Bool { unsaved != nil }
 
+    /// The date and time, in the given zone, that start the name of a file saved aside.
+    static func recoveryStamp(for date: Date, in zone: TimeZone) -> String {
+        date.formatted(Date.ISO8601FormatStyle(timeZone: zone).year().month().day().dateSeparator(.dash)
+            .time(includingFractionalSeconds: false).timeSeparator(.omitted)).replacingOccurrences(of: "T", with: " ")
+    }
+
     /// Saves the text the store couldn't take as a new Markdown file in the recovery folder. The text stays unsaved
     /// in the window, so a store that comes back still takes it.
     @discardableResult
     func keepUnsavedAside() throws -> URL {
         guard let text = unsaved else { throw CocoaError(.fileNoSuchFile) }
         try FileManager.default.createDirectory(at: recoveryFolder, withIntermediateDirectories: true)
-        let stamp = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day().dateSeparator(.dash)
-            .time(includingFractionalSeconds: false).timeSeparator(.omitted)).replacingOccurrences(of: "T", with: " ")
+        let stamp = Self.recoveryStamp(for: .now, in: .current)
         let base = "\(stamp) \(Memo.fileName(for: Memo.title(for: text)))"
         var url = recoveryFolder.appending(path: base)
         var copy = 2

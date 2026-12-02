@@ -227,7 +227,14 @@ extension AppModel {
                 didConvertStorage()
                 if let writes = try await library.retiredMarfaUnsent() { try await library.forgetRetiredMarfa(confirming: writes) }
             } else if status.mode == .marfa {
-                guard let writes = pending.writes else { return }
+                guard let writes = pending.writes else {
+                    // Nothing was signed out, but the text already went to a file, so it is shown and named.
+                    if let savedAside {
+                        settingsToast = SettingsToast.notSignedOut(savedAside: true)
+                        revealRecovered(savedAside)
+                    }
+                    return
+                }
                 storageStatus = try await library.leaveMarfa(confirming: writes)
                 await followRecreatedMemos()
                 didConvertStorage()
@@ -235,7 +242,7 @@ extension AppModel {
                 try await library.forgetRetiredMarfa(confirming: writes)
             }
             var outcome: SignOutOutcome?
-            if let server = URL(string: place.server) { outcome = try await MarfaAccount.signOut(server: server) }
+            if let server = URL(string: place.server) { outcome = try await endMarfaSignIn(server) }
             marfaOwnerName = nil
             settingsToast = SettingsToast.signedOut(outcome, savedAside: savedAside != nil)
             if let savedAside { revealRecovered(savedAside) }
