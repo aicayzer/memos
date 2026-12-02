@@ -687,15 +687,23 @@ final class MemosUITests: XCTestCase {
     /// view's accessibility identifier, and returns that document's generation. Typing earlier loses keys on a slow
     /// runner. Pass the previous generation to wait for the next memo instead of the one already on screen.
     @discardableResult
-    private func waitForEditorInput(_ app: XCUIApplication, after previous: Int = 0) -> Int {
+    private func waitForEditorInput(_ app: XCUIApplication, after previous: Int = 0,
+                                    file: StaticString = #filePath, line: UInt = #line) -> Int {
         let prefix = "editor.ready."
         let host = app.groups.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.'")).firstMatch
+        var lastIdentifier = "none read"
         func generation() -> Int? {
             let identifier = host.identifier
+            lastIdentifier = identifier
             return identifier.hasPrefix(prefix) ? Int(identifier.dropFirst(prefix.count)) : nil
         }
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in (generation() ?? 0) > previous }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, "The editor never accepted input.\n\(app.debugDescription)")
+        let result = XCTWaiter.wait(for: [ready], timeout: 15)
+        XCTAssertEqual(result, .completed, """
+            The editor never accepted input within 15 seconds (waiting for a generation after \(previous)). \
+            Last identifier seen: \(lastIdentifier). App state: \(app.state.rawValue) (4 is running in the foreground).
+            \(app.debugDescription)
+            """, file: file, line: line)
         return generation() ?? 0
     }
 
