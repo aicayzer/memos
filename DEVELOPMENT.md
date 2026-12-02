@@ -54,10 +54,10 @@ The `TEST_RUNNER_MEMOS_INSTANCE_COPY` test also reads three servers and their ke
 
 - `TEST_RUNNER_MEMOS_REPLACEMENT_URL`: the case's own scripted server, the replacement instance the copy was filled from.
 - `TEST_RUNNER_MEMOS_OTHER_INSTANCE_URL`: a second scripted server with the same notes and event position under the previous instance's identity.
-- `TEST_RUNNER_MEMOS_LATER_CURSOR_URL`: a third scripted server with the replacement's identity and the same notes at a later event position.
+- `TEST_RUNNER_MEMOS_LATER_CURSOR_URL`: a third scripted server with the replacement's identity and the same notes at a later event position, which the final move reads.
 - `TEST_RUNNER_MEMOS_INSTANCE_TEST_KEY`: the key the scripted servers accept, the harness's fixture key.
 
-The test checks that a move out refuses offline, against the other identity and at the later position, and copies the held drafts as local memos only after reading the replacement at the same position. Have the conformance case check afterwards that no server received a write.
+The test checks that a move out refuses offline and against the other identity, and copies the held drafts as local memos after reading the replacement, also at a later event position. Have the conformance case check afterwards that no server received a write.
 
 ### UI tests
 

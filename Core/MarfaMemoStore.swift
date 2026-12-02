@@ -84,7 +84,7 @@ struct MarfaStatus: Equatable, Sendable {
     var stuck: [Stuck: Int] = [:]
     /// The place the copy is being filled for again, after it was left holding another place's memos.
     var restoring: MarfaPlace.Tier?
-    /// The tag and image writes counted in `stuck`, which are let go of once Settings has shown them.
+    /// The refused or held tag and image writes counted in `stuck`, which are let go of once Settings has shown them. A write held for another instance is never let go of, so it isn't listed.
     var letGoOnceShown: Set<String> = []
 
     /// A sentence for each reason changes can't be sent, saying where the text is or what to do.
@@ -99,10 +99,11 @@ struct MarfaStatus: Equatable, Sendable {
             case .refused: one
                 ? "Marfa didn't accept 1 change. Its memo stays on this Mac, marked as not sent, and is sent again when you change it."
                 : "Marfa didn't accept \(changes). Their memos stay on this Mac, marked as not sent, and are sent again when you change them."
-            // These are let go of once Settings has shown them, so the memo shows what Marfa holds.
+            // A refused change is let go of once Settings has shown it, so the memo shows what Marfa holds. One held for
+            // another instance never reached the instance now there and stays counted. Neither is in Marfa.
             case .tagsOrImages: one
-                ? "Marfa didn't accept 1 change to a memo's tags or images."
-                : "Marfa didn't accept \(changes) to memos' tags or images."
+                ? "Marfa doesn't have 1 change to a memo's tags or images."
+                : "Marfa doesn't have \(changes) to memos' tags or images."
             // Memos never releases a held write. A held edit becomes a memo of its own; a held new memo stays as it is.
             case .heldBack: "\(changes) couldn't be sent to Marfa. Memos keeps \(one ? "its" : "their") text on this Mac."
             case .signIn: one ? "1 change is waiting. Sign in again to send it." : "\(changes) are waiting. Sign in again to send them."
@@ -1478,7 +1479,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         for write in writes {
             if let reason = Self.stuck(write, in: byID, refused: refusedItems, seen: []) {
                 stuck[reason, default: 0] += 1
-                if reason == .tagsOrImages, write.verdict != nil { shown.insert(write.id) }
+                if reason == .tagsOrImages, write.verdict != nil, !Self.heldForAnotherInstance(write) { shown.insert(write.id) }
             } else if write.verdict == nil || Self.onSpentKey(write) {
                 waiting += 1
             }
@@ -1535,7 +1536,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private static func stuck(_ write: QueuedWrite, in writes: [String: QueuedWrite], refused: Set<String>,
                               seen: Set<String>) -> MarfaStatus.Stuck? {
         switch write.verdict {
-        case .blocked(.instanceChanged, _)?: return .heldBack
+        case .blocked(.instanceChanged, _)?:
+            return isTagOrImage(write) && !(write.itemId.map(refused.contains) ?? false) ? .tagsOrImages : .heldBack
         case .blocked(.credentialRefused, _)?: return .signIn
         case .blocked(.keySpent, _)?: return nil
         case .refused?, .blocked?, .dead?:

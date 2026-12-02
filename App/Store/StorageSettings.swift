@@ -210,9 +210,14 @@ extension AppModel {
         var savedAside: URL?
         if copying {
             guard await flush() else { return }
-        } else if !(await flush(answeringUnavailable: true)) {
-            guard hasUnsavedText else { return }
-            do { savedAside = try keepUnsavedAside() } catch { failSettingsAction(error.localizedDescription); return }
+        } else {
+            switch await flushOutcome(answeringUnavailable: true) {
+            case .saved: break
+            case .failed: return
+            case .unavailable:
+                guard hasUnsavedText else { return }
+                do { savedAside = try keepUnsavedAside() } catch { failSettingsAction(error.localizedDescription); return }
+            }
         }
         beginSettingsAction()
         do {
@@ -234,7 +239,11 @@ extension AppModel {
             marfaOwnerName = nil
             settingsToast = SettingsToast.signedOut(outcome, savedAside: savedAside != nil)
             if let savedAside { revealRecovered(savedAside) }
-        } catch { failSettingsAction(MarfaAccount.message(for: error)) }
+        } catch {
+            let aside = savedAside == nil ? "" : " Text that couldn\u{2019}t be saved is in a file in Unsaved Text."
+            failSettingsAction(MarfaAccount.message(for: error) + aside)
+            if let savedAside { revealRecovered(savedAside) }
+        }
         await refreshStorage()
     }
 }

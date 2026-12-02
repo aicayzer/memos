@@ -110,7 +110,7 @@ final class Flag: Sendable {
         let initialStore = try #require(try await library.marfaStore())
         let initial = Set(try await initialStore.copy.queue.all())
         try #require(initial.count == 2 && initial.allSatisfy { $0.verdict == .blocked(reason: .instanceChanged) })
-        for reader in [nil, wrongIdentity, laterCursor, replacement] {
+        for reader in [nil, wrongIdentity, replacement] {
             readServer.withLock { $0 = reader }
             await library.reconnectMarfa()
             let store = try #require(try await library.marfaStore())
@@ -127,6 +127,12 @@ final class Flag: Sendable {
             let files = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
             #expect(!files.contains { $0.hasPrefix("replacement-read-") })
         }
+        // The replacement at a later event position takes the move: it reads the same identity, so the held drafts are copied.
+        readServer.withLock { $0 = laterCursor }
+        await library.reconnectMarfa()
+        let later = try #require(try await library.marfaStore())
+        await later.requestDrain()
+        await later.drained()
         _ = try await library.convert(toMarkdown: false)
         let moved = try await library.list(matching: nil).map(\.markdown).sorted()
         #expect(moved == ["Old instance only", "held", "waiting"])
@@ -1677,7 +1683,7 @@ final class Flag: Sendable {
         await store.drained()
         let status = await store.status()
         #expect(status.stuck == [.tagsOrImages: 1])
-        #expect(status.stuckLines == ["Marfa didn't accept 1 change to a memo's tags or images."])
+        #expect(status.stuckLines == ["Marfa doesn't have 1 change to a memo's tags or images."])
         #expect(try await store.get(id)?.favorite == false)
         #expect(await store.notSent(id) == "Marfa didn't accept the change to this memo's favorite.")
 
@@ -1703,6 +1709,25 @@ final class Flag: Sendable {
         await store.letGoOfShown(await store.status().letGoOnceShown)
         #expect(await store.status().stuck.isEmpty)
         #expect(try await store.get(id)?.favorite == false)
+    }
+
+    @Test func aFavoriteHeldForAnotherInstanceIsCountedAsATagChangeAndStaysCounted() async throws {
+        let accepted = MarfaFixture.item("Accepted\n")
+        let (store, fake, cache) = try await MarfaFixture.store(items: [accepted])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let id = try #require(UUID(uuidString: accepted.id))
+        fake.verdict = { $0.kind == .addTag ? .blocked(reason: .instanceChanged) : .accepted }
+        _ = try await store.setFavorite(id, true)
+        await store.drained()
+        let status = await store.status()
+        #expect(status.stuck == [.tagsOrImages: 1])
+        #expect(status.stuckLines == ["Marfa doesn't have 1 change to a memo's tags or images."])
+        // Memos never lets go of a write held for another instance, so Settings has nothing to let go of.
+        #expect(status.letGoOnceShown.isEmpty)
+        #expect(try await store.get(id)?.favorite == false)
+        await store.letGoOfShown(status.letGoOnceShown)
+        #expect(await store.status().stuck == [.tagsOrImages: 1])
+        #expect(try await fake.copy.queue.all().count == 1)
     }
 
     /// Memos keeps notes, and only notes: the place names no type, and the grant asks for no other.

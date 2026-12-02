@@ -124,6 +124,27 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: model.recoveryFolder.path))
     }
 
+    @Test func aSaveThatFailedForAnotherReasonOffersNoFile() async throws {
+        let (model, _, _, editor, folder) = try await awayModel(typing: "Kept and typed")
+        defer { discard(folder) }
+        // The window's text can't be read, so a file would hold only the last text the app was told of.
+        editor.snapshotError = MemoEditorError.snapshotRejected(code: "composition", message: "x")
+        model.offerRecovery = { _, _ in Issue.record("offered a file for text that wasn't read"); return true }
+        #expect(await model.flushForLeaving(.quit) == false)
+        #expect(!FileManager.default.fileExists(atPath: model.recoveryFolder.path))
+    }
+
+    @Test func theSavedFileIsNamedWithLocalTime() async throws {
+        let (model, _, _, _, folder) = try await awayModel(typing: "Kept and typed")
+        defer { discard(folder) }
+        let before = Date.now
+        let file = try model.keepUnsavedAside()
+        let format = Date.FormatStyle(timeZone: .current).year(.defaultDigits).month(.twoDigits).day(.twoDigits)
+        let day = before.formatted(format.locale(Locale(identifier: "en_US_POSIX"))).split(separator: "/")
+        let expected = "\(day[2])-\(day[0])-\(day[1]) "
+        #expect(file.lastPathComponent.hasPrefix(expected) || Calendar.current.component(.second, from: before) > 57)
+    }
+
     @Test func leavingWithAWorkingStoreOffersNothing() async throws {
         let (model, store, _, _, folder) = try await awayModel(typing: "Kept and typed")
         defer { discard(folder) }

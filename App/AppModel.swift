@@ -903,6 +903,15 @@ final class AppModel {
     /// failure raises no alert here.
     @discardableResult
     func flush(quietly: Bool = false, answeringUnavailable: Bool = false) async -> Bool {
+        await flushOutcome(quietly: quietly, answeringUnavailable: answeringUnavailable) == .saved
+    }
+
+    /// How a flush ended. Only `.unavailable` means the text on screen reached the app but the store can't take it.
+    enum FlushOutcome: Equatable, Sendable {
+        case saved, unavailable, failed
+    }
+
+    func flushOutcome(quietly: Bool = false, answeringUnavailable: Bool = false) async -> FlushOutcome {
         saveTask?.cancel()
         await saveTask?.value
         saveTask = nil
@@ -916,10 +925,10 @@ final class AppModel {
                 }
             } catch MemoEditorError.notReady where quietly {
                 // A memo still loading holds nothing typed.
-                return false
+                return .failed
             } catch {
                 report(error)
-                return false
+                return .failed
             }
         }
         return await save(quietly: quietly, answeringUnavailable: answeringUnavailable)
@@ -928,8 +937,12 @@ final class AppModel {
     /// Whether the app may quit or the window close. Text the store can't take is never dropped: the person chooses
     /// to save it as a Markdown file, which is shown, and then leaves; otherwise everything stays as it is.
     func flushForLeaving(_ leaving: Leaving) async -> Bool {
-        if await flush(answeringUnavailable: true) { return true }
-        guard unavailable != nil, unsaved != nil else { return false }
+        switch await flushOutcome(answeringUnavailable: true) {
+        case .saved: return true
+        case .failed: return false
+        case .unavailable: break
+        }
+        guard unsaved != nil else { return false }
         guard await offerRecovery(leaving, recoveryFolder) else { return false }
         do {
             revealRecovered(try keepUnsavedAside())
@@ -948,8 +961,8 @@ final class AppModel {
     func keepUnsavedAside() throws -> URL {
         guard let text = unsaved else { throw CocoaError(.fileNoSuchFile) }
         try FileManager.default.createDirectory(at: recoveryFolder, withIntermediateDirectories: true)
-        let stamp = Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false)
-            .timeSeparator(.omitted)).replacingOccurrences(of: "T", with: " ")
+        let stamp = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day().dateSeparator(.dash)
+            .time(includingFractionalSeconds: false).timeSeparator(.omitted)).replacingOccurrences(of: "T", with: " ")
         let base = "\(stamp) \(Memo.fileName(for: Memo.title(for: text)))"
         var url = recoveryFolder.appending(path: base)
         var copy = 2
@@ -1081,8 +1094,8 @@ final class AppModel {
     }
 
     @discardableResult
-    private func save(quietly: Bool, answeringUnavailable: Bool = false) async -> Bool {
-        guard let id = current?.id, let markdown = unsaved else { return true }
+    private func save(quietly: Bool, answeringUnavailable: Bool = false) async -> FlushOutcome {
+        guard let id = current?.id, let markdown = unsaved else { return .saved }
         unsaved = nil
         diagnostics.record(.command, operation: .save)
         do {
@@ -1091,7 +1104,7 @@ final class AppModel {
             // A store that kept a newer text of its own leaves the baseline, so the next save can't write over it.
             if current?.id == id, saved.markdown == markdown { current?.updatedAt = saved.updatedAt; savedMarkdown = markdown }
             unavailable = nil
-            return true
+            return .saved
         } catch StorageError.conflict {
             do {
                 let recovered = try await store.create(markdown: markdown)
@@ -1099,12 +1112,12 @@ final class AppModel {
                     try await adoptRecovery(recovered, replacing: id)
                 }
                 textWarning = "This memo changed elsewhere. Your edits are in a separate memo; the external version is unchanged."
-                return true
+                return .saved
             } catch {
                 if unsaved == nil { unsaved = markdown }
                 diagnostics.record(.saveFailed, operation: .save)
                 report(error)
-                return false
+                return .failed
             }
         } catch MemoStoreError.missing {
             // Deleted elsewhere while being written: the text on screen becomes a memo again, in place.
@@ -1114,12 +1127,12 @@ final class AppModel {
                     try await adoptRecovery(recreated, replacing: id)
                     textWarning = "The original was deleted elsewhere. Your unsaved edits were recovered as a new memo."
                 }
-                return true
+                return .saved
             } catch {
                 if unsaved == nil { unsaved = markdown }
                 diagnostics.record(.saveFailed, operation: .save)
                 report(error)
-                return false
+                return .failed
             }
         } catch {
             if unsaved == nil { unsaved = markdown }
@@ -1127,10 +1140,12 @@ final class AppModel {
             if case MemoStoreError.unavailable(let words) = error {
                 unavailable = words
                 // An autosave would otherwise raise an alert at every pause in typing.
-                if quietly || answeringUnavailable { return false }
+                if quietly || answeringUnavailable { return .unavailable }
+                report(error)
+                return .unavailable
             }
             report(error)
-            return false
+            return .failed
         }
     }
 
