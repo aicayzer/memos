@@ -1,3 +1,4 @@
+import Marfa
 import SwiftUI
 
 /// What an action in Settings says when it ends.
@@ -28,6 +29,17 @@ struct SettingsToast: Equatable, Identifiable {
 
     /// Only good news goes by itself. The rest takes reading, so it waits to be dismissed.
     var fades: Bool { kind == .success }
+
+    /// Says what a sign-out did. Memos claims the sign-in ended at Marfa only when Marfa's answers proved it.
+    static func signedOut(_ outcome: SignOutOutcome?) -> SettingsToast {
+        switch outcome {
+        case .notConfirmed, .nothingKept:
+            SettingsToast(kind: .warning,
+                          message: "Signed out of Marfa on this Mac. Marfa may still list Little Memos as a connected app. To end its access, disconnect it in Marfa.")
+        case .endedAtServer, nil:
+            SettingsToast(kind: .success, message: "Signed out of Marfa.")
+        }
+    }
 
     static func movedToMarfa(keptApart: Int) -> SettingsToast {
         let moved = "Your memos are in Marfa. Changes are sent whenever Marfa can be reached."

@@ -231,6 +231,16 @@ import Testing
         #expect(content.status == nil && content.place == nil)
     }
 
+    @Test func aSignOutClaimsTheGrantEndedOnlyWhenMarfaProvedIt() {
+        let proved = SettingsToast.signedOut(.endedAtServer)
+        #expect(proved.kind == .success && proved.message == "Signed out of Marfa.")
+        for outcome in [SignOutOutcome.notConfirmed, .nothingKept] {
+            let toast = SettingsToast.signedOut(outcome)
+            #expect(toast.kind == .warning && !toast.fades)
+            #expect(toast.message.contains("may still list Little Memos"))
+        }
+    }
+
     // MARK: Moving
 
     @Test func movingShowsHowManyMemosAreIn() throws {
