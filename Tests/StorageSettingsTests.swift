@@ -184,10 +184,10 @@ import Testing
 
     @Test func changesToTagsOrImagesMarfaRefusedGetTheirOwnLine() {
         let one = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.tagsOrImages: 1]))
-        #expect(one.heldLines == ["Marfa didn't accept 1 change to a memo's tags or images."])
+        #expect(one.heldLines == ["Marfa doesn't have 1 change to a memo's tags or images."])
         #expect(one.status == StorageContent.Status(text: "1 change not sent", light: .orange))
         let two = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.tagsOrImages: 2]))
-        #expect(two.heldLines == ["Marfa didn't accept 2 changes to memos' tags or images."])
+        #expect(two.heldLines == ["Marfa doesn't have 2 changes to memos' tags or images."])
     }
 
     @Test func aCopyBeingFilledAgainSaysSo() {
@@ -239,6 +239,15 @@ import Testing
             #expect(toast.kind == .warning && !toast.fades)
             #expect(toast.message.contains("may still list Little Memos"))
         }
+    }
+
+    @Test func aSignOutThatSavedTextAsideSaysSoAndWaitsToBeDismissed() {
+        let file = "Text that couldn\u{2019}t be saved is in a file in Unsaved Text."
+        let proved = SettingsToast.signedOut(.endedAtServer, savedAside: true)
+        #expect(proved.kind == .warning && !proved.fades && proved.message == "Signed out of Marfa. \(file)")
+        let unproved = SettingsToast.signedOut(.notConfirmed, savedAside: true)
+        #expect(unproved.kind == .warning && unproved.message.contains("may still list") && unproved.message.hasSuffix(file))
+        #expect(!SettingsToast.signedOut(.notConfirmed).message.contains("Unsaved Text"))
     }
 
     // MARK: Moving

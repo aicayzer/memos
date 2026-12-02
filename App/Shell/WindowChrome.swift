@@ -21,6 +21,11 @@ final class WindowChrome: NSObject {
         window.backgroundColor = .clear
 
         buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(window.standardWindowButton)
+        // The close button asks the panel to close, so text the store can't take is offered a file first.
+        if let close = window.standardWindowButton(.closeButton) {
+            close.target = window
+            close.action = #selector(NSWindow.performClose(_:))
+        }
         window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {

@@ -206,7 +206,19 @@ extension AppModel {
               let place = status.marfa ?? status.retiredMarfa else { return }
         convertingStorage = true
         defer { convertingStorage = false }
-        guard await flush() else { return }
+        // Without copying, text the store can't take goes to a file, so the sign-out isn't held up by it.
+        var savedAside: URL?
+        if copying {
+            guard await flush() else { return }
+        } else {
+            switch await flushOutcome(answeringUnavailable: true) {
+            case .saved: break
+            case .failed: return
+            case .unavailable:
+                guard hasUnsavedText else { return }
+                do { savedAside = try keepUnsavedAside() } catch { failSettingsAction(error.localizedDescription); return }
+            }
+        }
         beginSettingsAction()
         do {
             if status.mode == .marfa, copying {
@@ -215,7 +227,14 @@ extension AppModel {
                 didConvertStorage()
                 if let writes = try await library.retiredMarfaUnsent() { try await library.forgetRetiredMarfa(confirming: writes) }
             } else if status.mode == .marfa {
-                guard let writes = pending.writes else { return }
+                guard let writes = pending.writes else {
+                    // Nothing was signed out, but the text already went to a file, so it is shown and named.
+                    if let savedAside {
+                        settingsToast = SettingsToast.notSignedOut(savedAside: true)
+                        revealRecovered(savedAside)
+                    }
+                    return
+                }
                 storageStatus = try await library.leaveMarfa(confirming: writes)
                 await followRecreatedMemos()
                 didConvertStorage()
@@ -223,10 +242,14 @@ extension AppModel {
                 try await library.forgetRetiredMarfa(confirming: writes)
             }
             var outcome: SignOutOutcome?
-            if let server = URL(string: place.server) { outcome = try await MarfaAccount.signOut(server: server) }
+            if let server = URL(string: place.server) { outcome = try await endMarfaSignIn(server) }
             marfaOwnerName = nil
-            settingsToast = SettingsToast.signedOut(outcome)
-        } catch { failSettingsAction(MarfaAccount.message(for: error)) }
+            settingsToast = SettingsToast.signedOut(outcome, savedAside: savedAside != nil)
+            if let savedAside { revealRecovered(savedAside) }
+        } catch {
+            failSettingsAction(MarfaAccount.message(for: error) + (savedAside == nil ? "" : SettingsToast.savedAsideNote))
+            if let savedAside { revealRecovered(savedAside) }
+        }
         await refreshStorage()
     }
 }
