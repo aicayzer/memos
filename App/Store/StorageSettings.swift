@@ -222,9 +222,10 @@ extension AppModel {
             } else if let writes = pending.writes {
                 try await library.forgetRetiredMarfa(confirming: writes)
             }
-            if let server = URL(string: place.server) { try await MarfaAccount.signOut(server: server) }
+            var outcome: SignOutOutcome?
+            if let server = URL(string: place.server) { outcome = try await MarfaAccount.signOut(server: server) }
             marfaOwnerName = nil
-            settingsToast = SettingsToast(kind: .success, message: "Signed out of Marfa.")
+            settingsToast = SettingsToast.signedOut(outcome)
         } catch { failSettingsAction(MarfaAccount.message(for: error)) }
         await refreshStorage()
     }

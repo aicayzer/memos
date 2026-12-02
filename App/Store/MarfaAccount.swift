@@ -121,9 +121,11 @@ enum MarfaAccount {
         try await authorization(server: server).startDeviceSignIn()
     }
 
-    static func signOut(server: URL) async throws {
-        guard (try? Server.fromEnvironment()) == nil else { return }
-        _ = try await authorization(server: server).signOut()
+    /// What the sign-out did at Marfa, or nil when a key from the environment stands in for a sign-in and there was
+    /// nothing to end.
+    static func signOut(server: URL) async throws -> SignOutOutcome? {
+        guard (try? Server.fromEnvironment()) == nil else { return nil }
+        return try await authorization(server: server).signOut()
     }
 
     /// A sign-in error in words a person can act on.
