@@ -84,7 +84,8 @@ struct MarfaStatus: Equatable, Sendable {
     var stuck: [Stuck: Int] = [:]
     /// The place the copy is being filled for again, after it was left holding another place's memos.
     var restoring: MarfaPlace.Tier?
-    /// The refused or held tag and image writes counted in `stuck`, which are let go of once Settings has shown them. A write held for another instance is never let go of, so it isn't listed.
+    /// The refused or held tag and image writes counted in `stuck`, which are let go of once Settings has shown
+    /// them. A write held for another instance is never let go of, so it isn't listed.
     var letGoOnceShown: Set<String> = []
 
     /// A sentence for each reason changes can't be sent, saying where the text is or what to do.
@@ -99,8 +100,8 @@ struct MarfaStatus: Equatable, Sendable {
             case .refused: one
                 ? "Marfa didn't accept 1 change. Its memo stays on this Mac, marked as not sent, and is sent again when you change it."
                 : "Marfa didn't accept \(changes). Their memos stay on this Mac, marked as not sent, and are sent again when you change them."
-            // A refused change is let go of once Settings has shown it, so the memo shows what Marfa holds. One held for
-            // another instance never reached the instance now there and stays counted. Neither is in Marfa.
+            // A refused or held change is let go of once Settings has shown it, so the memo shows what Marfa holds; one
+            // held for another instance stays counted. None of them is in Marfa.
             case .tagsOrImages: one
                 ? "Marfa doesn't have 1 change to a memo's tags or images."
                 : "Marfa doesn't have \(changes) to memos' tags or images."

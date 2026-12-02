@@ -240,8 +240,7 @@ extension AppModel {
             settingsToast = SettingsToast.signedOut(outcome, savedAside: savedAside != nil)
             if let savedAside { revealRecovered(savedAside) }
         } catch {
-            let aside = savedAside == nil ? "" : " Text that couldn\u{2019}t be saved is in a file in Unsaved Text."
-            failSettingsAction(MarfaAccount.message(for: error) + aside)
+            failSettingsAction(MarfaAccount.message(for: error) + (savedAside == nil ? "" : SettingsToast.savedAsideNote))
             if let savedAside { revealRecovered(savedAside) }
         }
         await refreshStorage()
