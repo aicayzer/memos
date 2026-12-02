@@ -237,7 +237,8 @@ final class AppModel {
 
     @ObservationIgnored private let presentError: @MainActor (any Error) -> Void
     @ObservationIgnored private let copyText: @MainActor (String) -> Void
-    /// Where text the store can't take is saved as a Markdown file before the app quits or the window closes.
+    /// Where text the store can't take is saved as a Markdown file before the app quits, the window closes or a
+    /// sign-out without copying.
     @ObservationIgnored var recoveryFolder = URL.applicationSupportDirectory.appending(path: "Unsaved Text")
     /// Asks whether to save the unsaved text as a file and leave. A test stands in.
     @ObservationIgnored var offerRecovery: @MainActor (Leaving, URL) async -> Bool = { AppModel.askToSaveAside($0, in: $1) }
@@ -964,7 +965,9 @@ final class AppModel {
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "Memos can\u{2019}t save your text right now"
-        alert.informativeText = "Save it as a file to keep it. Memos will show you the file, and your text is also still in the memo."
+        alert.informativeText = leaving == .quit
+            ? "Save it as a file to keep it. Memos will show you the file."
+            : "Save it as a file to keep it. Memos will show you the file, and your text is also still in the memo."
         alert.addButton(withTitle: leaving == .quit ? "Save as File and Quit" : "Save as File and Close")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
