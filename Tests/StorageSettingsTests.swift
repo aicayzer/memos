@@ -237,7 +237,7 @@ import Testing
         for outcome in [SignOutOutcome.notConfirmed, .nothingKept] {
             let toast = SettingsToast.signedOut(outcome)
             #expect(toast.kind == .warning && !toast.fades)
-            #expect(toast.message.contains("may still list Memos"))
+            #expect(toast.message.contains("may still list Little Memos"))
         }
     }
 

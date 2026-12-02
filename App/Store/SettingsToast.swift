@@ -35,7 +35,7 @@ struct SettingsToast: Equatable, Identifiable {
         switch outcome {
         case .notConfirmed, .nothingKept:
             SettingsToast(kind: .warning,
-                          message: "Signed out of Marfa on this Mac. Marfa may still list Memos as an app with access. To end that, remove Memos in Marfa's settings.")
+                          message: "Signed out of Marfa on this Mac. Marfa may still list Little Memos as a connected app. To end its access, disconnect it in Marfa.")
         case .endedAtServer, nil:
             SettingsToast(kind: .success, message: "Signed out of Marfa.")
         }
