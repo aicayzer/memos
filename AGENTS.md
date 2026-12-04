@@ -40,7 +40,7 @@ Everything else has a better home, and one fact lives in one place:
 
 So never: narration or restating, history ("previously", "used to be"), our issue or pull request numbers, people, `TODO` or `FIXME` (file an issue), a paragraph where one line does, or text this file already holds, such as the store rules under Store.
 
-`scripts/check-comments.sh`, run by the `Changes` job in `ci.yml`, fails a change whose added whole-line comments are a `///` line, carry one of our issue or pull request numbers, `TODO` or `FIXME`, "previously" or "used to be". It reads Swift, TypeScript, JavaScript, shell and YAML files, and skips Markdown, agent files, generated sources, the lock file and the editor build. `scripts/check-comments.test.sh` pins the rules. A pattern cannot catch everything this section bans, so review holds the rest.
+`scripts/check-comments.sh`, run by the `Changes` job in `ci.yml`, fails a change whose added whole-line comments are a `///` line, carry one of our issue or pull request numbers, `TODO` or `FIXME`, "previously" or "used to be". It reads Swift, TypeScript, JavaScript, shell, Python and YAML files, and skips Markdown, agent files, generated sources, the lock file and the editor build. `scripts/check-comments.test.sh` pins the rules. A pattern cannot catch everything this section bans, so review holds the rest.
 
 ## Layout
 

@@ -7,7 +7,7 @@
 # Banned: a `///` doc comment, our own issue or pull request numbers, the two upper-case markers for work left
 # undone, and the two phrases for what the code did before. The cases are in `check-comments.test.sh`. A phrase
 # such as "no longer" is not banned: it often states current behavior.
-# Only whole-line comments are read (`//` in Swift, TypeScript, JavaScript and scripts, `#` in shell and YAML);
+# Only whole-line comments are read (`//` in Swift, TypeScript and JavaScript, `#` in shell, Python and YAML);
 # a trailing comment is not. Generated sources, Markdown and agent files are not checked.
 set -euo pipefail
 
@@ -52,7 +52,7 @@ AWK
 kind_of() {
   case "$1" in
     *.swift) echo swift ;;
-    *.sh | *.bash) echo sh ;;
+    *.sh | *.bash | *.py) echo sh ;;
     *.yml | *.yaml) echo yml ;;
     *.ts | *.tsx | *.mjs | *.js | *.cjs) echo js ;;
     *) return 1 ;;

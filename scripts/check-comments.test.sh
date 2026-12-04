@@ -85,6 +85,8 @@ let base = 1'
 
 case_of "a hash number in a shell comment fails" a.sh a.sh:1 '% fixes #7
 let base = 1'
+case_of "a hash number in a Python comment fails" a.py a.py:2 'let base = 1
+% fixes #7'
 case_of "TODO in YAML fails" a.yml a.yml:2 'name: x
 % TODO later'
 case_of "a slash comment in a script fails" a.mjs a.mjs:2 'let base = 1
@@ -202,7 +204,7 @@ check "the message names file, line, reason and the fix" "$(run_check || true)" 
   '::error file=m.swift,line=2::This comment holds a TODO or FIXME. Put the reason in the pull request or an issue, or delete the comment.'
 
 out="$( (cd "${repo}" && HEAD="$(git rev-parse HEAD)" "${check_comments}" --all 2>&1; true) | sed -n 's/^::error file=\([^,]*\),line=\([0-9]*\)::.*/\1:\2/p' | tr '\n' ' ')"
-check "--all counts the lines that are not new" "${out}" "a.js:1 a.mjs:1 a.swift:1 a.tsx:1 a.yml:2 m.swift:2 new.swift:1 "
+check "--all counts the lines that are not new" "${out}" "a.js:1 a.mjs:1 a.py:2 a.swift:1 a.tsx:1 a.yml:2 m.swift:2 new.swift:1 "
 
 # The repository's own scripts and workflows, at HEAD, hold no banned comment.
 own="$( (cd "${root}" && HEAD=HEAD "${check_comments}" --all 2>&1; true) | sed -n 's/^::error file=\(scripts\/[^,]*\|\.github\/[^,]*\),line=\([0-9]*\)::.*/\1:\2/p' | tr '\n' ' ')"
