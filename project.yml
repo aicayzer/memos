@@ -83,7 +83,7 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.print: true
-        # WebKit's helper processes refuse to launch in a sandbox without it; the page itself loads nothing remote.
+        # Marfa storage connects to a Marfa server from this process (marfa-swift 0.0.113: Rust core sockets, URLSession sign-in and API calls).
         com.apple.security.network.client: true
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.files.bookmarks.app-scope: true
