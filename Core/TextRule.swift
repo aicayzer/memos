@@ -40,6 +40,7 @@ enum TextRule {
         var creates = false
         var reconstructs = false
         let seq: Int64
+        // The highest queue number when the answer was recorded; nil for an older answer, which keeps both texts.
         var answeredAfterSeq: Int64?
     }
 

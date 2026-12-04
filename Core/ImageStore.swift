@@ -39,6 +39,7 @@ struct ImageReference: Hashable, Sendable {
     let path: String
     var alt = ""
 
+    // Lower case, so the reference and the folder are the same word wherever the memo is read.
     static let folder = "images"
 
     static func isOurs(_ path: String) -> Bool {

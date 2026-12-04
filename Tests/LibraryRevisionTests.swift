@@ -22,8 +22,8 @@ import Testing
             .filter { $0.pathExtension == "md" }.sorted { $0.path < $1.path }
     }
 
-    /// Two writes never share a file system timestamp in practice; the pause keeps the tests from relying
-    /// on the clock's resolution.
+    // Two writes never share a file system timestamp in practice; the pause keeps the tests from relying
+    // on the clock's resolution.
     private func pause() async throws { try await Task.sleep(for: .milliseconds(5)) }
 
     @Test(arguments: [false, true])

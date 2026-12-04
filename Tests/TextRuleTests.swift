@@ -177,6 +177,7 @@ import Testing
             return store
         })
         _ = try await library.convertToMarfa(server: MarfaFixture.place().server)
+        // A move out that couldn't keep the edit stops, and the next one keeps it.
         do { _ = try await library.convert(toMarkdown: false) } catch is StorageError {
             _ = try await library.convert(toMarkdown: false)
         }
@@ -193,6 +194,7 @@ import Testing
             ([], nil, []),
             ([create("A", .unanswered)], "A", []),
             ([create("A", .taken), edit("B", .taken)], nil, []),
+            // Typed while a drain refused the create: the memo's text is the edit, which no drain answered yet.
             ([create("A", .refused), edit("B", .unanswered)], "B", []),
             ([create("A", .refused), edit("B", .refused)], "B", ["B"]),
             ([edit("A", .taken), edit("B", .unanswered)], "B", []),
@@ -201,19 +203,23 @@ import Testing
             ([edit("A", .refused), edit("B", .taken)], nil, ["A"]),
             ([edit("A", .refused), edit("B", .unanswered)], "B", ["A"]),
             ([edit("A", .taken), edit("B", .refused), edit("C", .refused), edit("D", .taken)], nil, ["B", "C"]),
+            // A create sends the memo's newest text, so it holds every text queued before it.
             ([edit("A", .refused), create("B", .unanswered)], "B", []),
             ([create("A", .refused), edit("B", .refused), create("B", .taken)], nil, []),
+            // A held edit there won't take, and here still shows, so a later edit was typed over it.
             ([edit("A", .held)], "A", ["A"]),
             ([edit("A", .held), edit("B", .taken)], nil, []),
             ([edit("A", .held), edit("B", .unanswered)], "B", []),
             ([edit("A", .held), edit("B", .held)], "B", ["B"]),
             ([edit("A", .held), edit("B", .refused)], "B", ["B"]),
+            // A refused edit stays its own memo when the held edit after it does too.
             ([edit("A", .refused), edit("B", .held)], "B", ["A", "B"]),
             ([edit("A", .refused), edit("B", .held), edit("C", .held)], "C", ["A", "C"]),
             ([edit("A", .held), edit("B", .refused), edit("C", .held)], "C", ["B", "C"]),
             ([edit("A", .refused), edit("B", .held), edit("C", .unanswered)], "C", ["A"]),
             ([edit("A", .refused), edit("A", .held)], "A", ["A"]),
             ([edit("A", .refused), edit("B", .held), edit("C", .taken)], nil, ["A"]),
+            // A held create is the memo's text: there holds none of the memo, and no other place shows it.
             ([create("A", .held)], "A", []),
         ]
         for (queued, newest, lost) in cases {
@@ -229,10 +235,12 @@ import Testing
             Q(text: text, answer: answer, seq: queued, answeredAfterSeq: answered)
         }
         let cases: [(queued: [Q], newest: String?, lost: [String])] = [
+            // Two refused edits: the second typed after the first's refusal came back, over there's text, or before it.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 4, answered: 5)], "B", ["A", "B"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 2, answered: 4)], "B", ["B"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .held, queued: 4, answered: 5)], "B", ["A", "B"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .held, queued: 2, answered: 4)], "B", ["B"]),
+            // A held edit, then a refused one: here still showed the held text, however late the second was typed.
             ([edit("A", .held, queued: 1, answered: 3), edit("B", .refused, queued: 4, answered: 5)], "B", ["B"]),
             ([edit("A", .held, queued: 1, answered: 3), edit("B", .refused, queued: 2, answered: 4)], "B", ["B"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .taken, queued: 2, answered: 4)], nil, []),
@@ -241,6 +249,7 @@ import Testing
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .unanswered, queued: 4)], "B", ["A"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 2, answered: 6),
               edit("C", .refused, queued: 7, answered: 8)], "C", ["B", "C"]),
+            // The boundary includes a write queued exactly at the high-water mark.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 3, answered: 4)], "B", ["B"]),
             ([edit("A", .refused, queued: 1), edit("B", .refused, queued: 2, answered: 4)], "B", ["A", "B"]),
         ]
@@ -270,8 +279,8 @@ struct SeededRandom: RandomNumberGenerator {
         return range.map { $0 &+ offset }
     }
 
-    /// The fake owns queue ordering, answers, held followers and withdrawal. Its recorded conflict receipts
-    /// identify the bodies kept on siblings that it does not materialize.
+    // The fake owns queue ordering, answers, held followers and withdrawal. Its recorded conflict receipts
+    // identify the bodies kept on siblings that it does not materialize.
     @Test(arguments: Self.seeds(1...64))
     func everyTypedTextSurvivesTheDrain(seed: UInt64) async throws {
         var random = SeededRandom(seed: seed)
@@ -361,6 +370,7 @@ struct SeededRandom: RandomNumberGenerator {
             if let stop = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites) { return (stop, []) }
             return (nil, exported.memos)
         }
+        // Text held for another instance is copied only after reading that instance, which this fake has none of.
         func heldForAnotherInstance() async throws -> Bool {
             try await !textHeldForAnotherInstance().isEmpty
         }
@@ -462,6 +472,7 @@ struct SeededRandom: RandomNumberGenerator {
                 steps.append("Marfa \(held.map { "holds back edits of \(memo.id) as \($0)" } ?? "stops holding back edits of \(memo.id)")")
                 editAnswers.withLock { $0[memo.id.marfaID] = held }
             case 15:
+                // Another app sees a memo only once Marfa took it.
                 guard let memo, Int.random(in: 0..<4, using: &random) == 0,
                       existing.withLock({ $0.contains(memo.id.marfaID) }),
                       (try? await fake.copy.items.transition(memo.id.marfaID, to: .archived)) != nil else { continue }

@@ -26,6 +26,7 @@ enum MemoFile {
     }
 
     // Whole seconds would tie memos made within one, and the order is read back from the file every time.
+    // The style still reads a date without them, as a hand edit or another writer would put.
     private static let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
     // Formatting a parsed Date directly can truncate a millisecond on each round trip, so the fraction comes from

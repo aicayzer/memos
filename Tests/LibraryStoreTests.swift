@@ -82,6 +82,7 @@ import Testing
         _ = try await store.convert(toMarkdown: true, parent: root)
         #expect(try await store.trashed().isEmpty)
         _ = try await store.convert(toMarkdown: false)
+        // The library lost the image; the Trash kept its own copy, so restoring brings it back.
         try FileManager.default.removeItem(at: #require(await store.url(for: reference.path)))
         #expect(try await store.trashed().map(\.memo) == [memo])
 
@@ -214,6 +215,7 @@ import Testing
         let first = try await store.convert(toMarkdown: true, parent: parent).location
         #expect(first.lastPathComponent == "Memos")
         _ = try await store.convert(toMarkdown: false)
+        // A file takes a name as a folder does, and so does a link that leads nowhere.
         try Data("mine".utf8).write(to: parent.appending(path: "Memos 2"))
         try FileManager.default.createSymbolicLink(at: parent.appending(path: "Memos 3"), withDestinationURL: root.appending(path: "nowhere"))
         let next = try await store.convert(toMarkdown: true, parent: parent).location

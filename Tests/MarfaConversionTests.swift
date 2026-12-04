@@ -22,7 +22,7 @@ final class OutcomeBox: Sendable {
 @Suite struct MarfaConversionTests {
     private static let server = "https://marfa.invalid"
 
-    /// With no server, the filler stands in for the one fill a move needs; `fill` seeds what Marfa already holds.
+    // With no server, the filler stands in for the one fill a move needs; `fill` seeds what Marfa already holds.
     private func fixture(_ memos: [Memo] = [], fill: @escaping LibraryStore.Filler = { _ in }) throws -> (LibraryStore, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-conversion-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -61,6 +61,7 @@ final class OutcomeBox: Sendable {
         #expect(move.keptApart == 0)
         let moved = try await store.list(matching: nil)
         #expect(moved.count == before.count)
+        // Marfa holds none of them, so each takes a new ID; no create names an ID Marfa might hold unseen.
         #expect(Set(move.remapped.keys) == Set(before.map(\.id)))
         for memo in before {
             let id = try #require(move.remapped[memo.id])
@@ -205,6 +206,7 @@ final class OutcomeBox: Sendable {
         let moved = try await store.list(matching: nil)
         #expect(moved.first { $0.id == offline.id }?.markdown == "Edited in Marfa\n")
         #expect(moved.contains { $0.id != offline.id && $0.markdown == "Edited offline\n" })
+        // Nothing says which side changed a memo whose writes all reached Marfa, so it is kept twice too.
         #expect(moved.first { $0.id == untouched.id }?.markdown == "Also edited in Marfa\n")
         #expect(moved.contains { $0.id != untouched.id && $0.markdown == "Untouched here\n" })
         #expect(moved.count == 4)
@@ -415,6 +417,7 @@ final class OutcomeBox: Sendable {
         #expect(await store.notSent(memo.id) == nil)
     }
 
+    // The move out freezes the copy before the drain that would answer the edit, while another drain is refusing the create.
     @Test(.timeLimit(.minutes(1)))
     func textSavedWhileADrainRefusesItsMemoSurvivesCopyAndSignOut() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-refusing-\(UUID().uuidString)")
@@ -457,8 +460,8 @@ final class OutcomeBox: Sendable {
         #expect(try await store.list(matching: nil).map(\.markdown) == [typed])
     }
 
-    /// A library in Marfa over `fake`, with one memo Marfa took, `Seeded`, and an edit to it, `Typed here`, that
-    /// Marfa answered `held`.
+    // A library in Marfa over `fake`, with one memo Marfa took, `Seeded`, and an edit to it, `Typed here`, that
+    // Marfa answered `held`.
     private func libraryWithAHeldEdit(_ held: Verdict, root: URL) async throws
         -> (LibraryStore, MarfaMemoStore, FakeCopy, Memo.ID) {
         let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])

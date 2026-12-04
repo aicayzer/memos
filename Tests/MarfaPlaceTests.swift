@@ -43,6 +43,7 @@ final class SliceStandIn: Sendable {
 }
 
 @Suite struct MarfaFillTests {
+    // Stands in for the server's answer to a fill and for the clock between fills.
     private final class Fills: Sendable {
         private struct State {
             var failure: MarfaError?
@@ -91,6 +92,7 @@ final class SliceStandIn: Sendable {
 
     private static let refusedKey = MarfaError.copyExpired(reason: "credential_ended", message: "ended", server: nil)
 
+    // The core can ask for a hydration again after it refused the key, as often as the store answers.
     private func askForFills(_ fake: FakeCopy, times: Int = 20) async throws {
         for turn in 0..<times {
             fake.sendUpdate(CopyUpdate(reread: .everything, connection: turn.isMultiple(of: 2) ? .needsHydration(nil) : .connecting))
@@ -188,8 +190,8 @@ final class SliceStandIn: Sendable {
 @Suite struct MarfaPlaceTests {
     private static let server = "https://marfa.invalid"
 
-    /// A library already in Marfa through a working copy opened offline. `refill` stands in for the server, which
-    /// a fake copy can't fill from.
+    // A library already in Marfa through a working copy opened offline. `refill` stands in for the server, which
+    // a fake copy can't fill from.
     private func library(refill: @escaping LibraryStore.Refiller = { _, _ in }) async throws -> (LibraryStore, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-place-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

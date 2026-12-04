@@ -383,7 +383,7 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
-    /// The Trash is read from the server, which a fake copy can't stand in for.
+    // The Trash is read from the server, which a fake copy can't stand in for.
     @Test(.timeLimit(.minutes(2))) func aDeletedMemoIsListedInTheTrashAndRestored() async throws {
         let url = try #require(LiveServer.url.flatMap(URL.init(string:)))
         let server = try #require(try Server.fromEnvironment())

@@ -124,6 +124,7 @@ final class Flag: Sendable {
             let files = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
             #expect(!files.contains { $0.hasPrefix("replacement-read-") })
         }
+        // The replacement at a later event position takes the move: it reads the same identity, so the held drafts are copied.
         readServer.withLock { $0 = laterCursor }
         await library.reconnectMarfa()
         let later = try #require(try await library.marfaStore())
@@ -345,6 +346,7 @@ final class Flag: Sendable {
         #expect(status.unsent == 0)
         #expect(try await store.copy.queue.all().filter { $0.kind == .deleteItem }.isEmpty)
 
+        // A delete refused for any other reason is still told.
         let kept = try await store.create(markdown: "Kept by Marfa\n")
         await store.drained()
         fake.verdict = { write in
@@ -422,6 +424,7 @@ final class Flag: Sendable {
         #expect(try await fake.copy.items.get(memo.id.marfaID)?.tags == ["work", MarfaPlace.favoriteTag])
     }
 
+    // Marfa last changed each seeded item at `MarfaFixture.changed`, between `older` and `newer`.
     @Test func withNoBaseADifferentTextIsAlwaysKeptApart() async throws {
         let older = try MarfaFixture.date("2026-10-01T10:00:00Z")
         let newer = try MarfaFixture.date("2026-12-01T10:00:00Z")
@@ -441,6 +444,7 @@ final class Flag: Sendable {
             Issue.record("both changed, but the memo wasn't kept apart")
             return
         }
+        // No base, and this Mac's time is earlier, later, or as it left Marfa: both are kept every time.
         for (index, body, updated) in [(3, "Older here\n", older), (4, "# Later here\n", newer), (5, "As it left Marfa\n", older)] {
             guard case .keptBoth? = try? await store.bring(mac(index, body, at: updated), base: nil) else {
                 Issue.record("“\(body)” with no base wasn't kept apart")
@@ -679,6 +683,7 @@ final class Flag: Sendable {
     }
 
     // The copy drains by itself, as the follow does, so both answers are in the queue when Memos reads it at the freeze.
+    // A refused first edit is kept too only when the second was typed after its refusal came back; a held first is covered by any later edit.
     @Test(.timeLimit(.minutes(1)), arguments: [
         (Verdict.refused(MarfaMemoStoreTests.refusals[0]), Verdict.refused(MarfaMemoStoreTests.refusals[0]), true, ["First\n", "Second\n"]),
         (.refused(MarfaMemoStoreTests.refusals[0]), .refused(MarfaMemoStoreTests.refusals[0]), false, ["Second\n"]),
@@ -817,8 +822,10 @@ final class Flag: Sendable {
     @Test(.timeLimit(.minutes(1)), arguments: [
         (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."]),
         (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."]),
+        // The edit behind a dead create is refused unsent, and kept as a memo of its own.
         (.dead, [.heldBack: 1], ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."]),
         (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes are waiting. Sign in again to send them."]),
+        // Memos releases a spent key at once, so it is not stuck.
         (.blocked(reason: .keySpent), [:], []),
     ])
     func changesThatCantBeSentAreCountedByWhy(create: Verdict, stuck: [MarfaStatus.Stuck: Int], lines: [String]) async throws {
@@ -1131,8 +1138,8 @@ final class Flag: Sendable {
         #expect(place.scopes.contains("edge.references:write"))
     }
 
-    /// The first refresh reads the queue, then waits. The second create finishes and counts both writes. The first
-    /// refresh then resumes and must leave that count alone.
+    // The first refresh reads the queue, then waits. The second create finishes and counts both writes. The first
+    // refresh then resumes and must leave that count alone.
     @Test func anOlderRefreshDoesNotReplaceANewerCount() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
         var place = MarfaFixture.place()
@@ -1161,8 +1168,8 @@ final class Flag: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// The newer refresh has read both writes and is held before it publishes. The older create must not
-    /// return in that window. Once the newer refresh publishes, both counts are 2 and both texts stay queued.
+    // The newer refresh has read both writes and is held before it publishes. The older create must not
+    // return in that window. Once the newer refresh publishes, both counts are 2 and both texts stay queued.
     @Test func anOlderCreateWaitsForTheNewerRefreshToPublish() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
         var place = MarfaFixture.place()
@@ -1214,8 +1221,8 @@ final class Flag: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// The newer refresh's first count read fails and publishes nothing. Its next read is held before
-    /// it publishes. The older create waits. Both then count 2, and both texts stay queued.
+    // The newer refresh's first count read fails and publishes nothing. Its next read is held before
+    // it publishes. The older create waits. Both then count 2, and both texts stay queued.
     @Test func anOlderCreateWaitsWhenTheNewerReadFails() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-unsent-\(UUID().uuidString)")
         var place = MarfaFixture.place()
@@ -1277,6 +1284,7 @@ final class Flag: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
+    // The follow is not started, so only the store's own count runs.
     @Test func aCreateWhoseImageCantBeAttachedStillCounts() async throws {
         let png = MarfaFixture.png(4)
         let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
@@ -1745,6 +1753,7 @@ final class Flag: Sendable {
 
 private struct FailedCountRead: Error {}
 
+// The first caller waits until `resume()`. Later callers return at once.
 private final class RefreshHold: Sendable {
     private struct State {
         var holding: CheckedContinuation<Void, Never>?
@@ -1855,6 +1864,7 @@ private final class QueuedPause: Sendable {
     }
 }
 
+// The first of "the refresh is waiting" and "the older create returned".
 private final class WaitNotice: Sendable {
     private struct State {
         var continuation: CheckedContinuation<Bool, Never>?

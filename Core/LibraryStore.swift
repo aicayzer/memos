@@ -173,6 +173,7 @@ actor LibraryStore: MemoStore, ImageStore {
         guard !leaving else { throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.") }
         guard let place = try locked({ try committed() }).marfa else {
             if let marfa {
+                // Another process moved the memos out of Marfa.
                 self.marfa = nil
                 await marfa.close()
             }
@@ -245,9 +246,8 @@ actor LibraryStore: MemoStore, ImageStore {
         }
     }
 
-    // Fills the copy again for the other tier with the hydration it was made with, which keeps every queued write, so a
-    // memo with text still on its way reaches Marfa where it is. Only then do the manifest and the store take the new
-    // place, together. Choosing the current place fills a copy left holding another.
+    // Fill first, then swap the manifest and the store's place together, so a copy that can't be filled changes nothing.
+    // Choosing the current place fills a copy left holding another.
     func setPlace(_ tier: MarfaPlace.Tier) async throws -> StorageStatus {
         guard !placing else { throw StorageError.invalid("Memos is already changing where memos are kept. Try again when it finishes.") }
         placing = true
@@ -280,6 +280,7 @@ actor LibraryStore: MemoStore, ImageStore {
                 return statusOf(location)
             }
         } catch {
+            // The copy was filled for the new tier but the place didn't change, so put it back.
             do { try await refill(store, old.tier) } catch { await store.restore() }
             throw error
         }
@@ -460,6 +461,7 @@ actor LibraryStore: MemoStore, ImageStore {
         copy.markdown == memo.markdown && copy.favorite == memo.favorite && copy.createdAt == milliseconds(memo.createdAt)
     }
 
+    // What Marfa had when the memos last left it, before any change here since: the `base` for `TextRule`. Empty when that copy is gone or another server's.
     private static func bodies(in retired: MarfaPlace?, server: String, of ids: [Memo.ID]) async -> [Memo.ID: String] {
         guard let retired, retired.server == server, let copy = try? await WorkingCopy.openReader(store: URL(fileURLWithPath: retired.store))
         else { return [:] }

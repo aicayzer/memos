@@ -51,8 +51,8 @@ struct MarfaPlace: Codable, Equatable, Sendable {
 
     func isGranted(by approved: [String]) -> Bool { Set(scopes).isSubset(of: approved) }
 
-    // Do not narrow: Memos writes `attached-to` edges, and an image embedded in a body reads back as a `references` edge
-    // (marfa-swift 0.0.113, WorkingCopy.attach).
+    // Do not narrow: Memos writes `attached-to` edges (`items.attach`), and an image a body shows, `![](path)`, reads back as
+    // a `references` edge (docs.marfa.so, Glossary).
     var scopes: [String] { ["\(Self.noteType):write", "\(Self.imageType):write", "edge.attached-to:write", "edge.references:write"] }
 }
 
@@ -1502,6 +1502,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     // Nothing is sent until the conversion is committed, and the queue is counted when the store starts, not per memo.
+    // Every memo Marfa doesn't show here is created under a new ID: a create must never name an ID Marfa may hold out of the copy's sight.
     func bring(_ memo: Memo, base: String?) async throws -> Brought {
         guard memo.id.isVersion7, let item = try await held(memo.id), let current = self.memo(of: item) else {
             return .created(try await queueCreate(memo.markdown, favorite: memo.favorite, createdAt: memo.createdAt, countFailedImage: false))
@@ -1538,6 +1539,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     // MARK: Images
 
+    // Only the cache here: the copy takes the bytes when a memo that refers to the image is written, as a file item attached to it.
     func save(_ data: Data) throws -> ImageReference {
         guard let type = ImageType(sniffing: data) else { throw ImageStoreError.unsupported }
         let path = "\(ImageReference.folder)/\(Self.digest(data)).\(type.fileExtension)"

@@ -73,7 +73,7 @@ actor ChangeableStore: MemoStore {
         return try update(id, markdown: markdown)
     }
 
-    /// The next write with a baseline fails as `recovery`, and the create that follows runs at once.
+    // The next write with a baseline fails as `recovery`, and the create that follows runs at once.
     func failNextUpdate(_ recovery: Recovery) { self.recovery = recovery }
 
     func delayRecovery(_ recovery: Recovery) {
