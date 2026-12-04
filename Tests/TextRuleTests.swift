@@ -367,8 +367,9 @@ struct SeededRandom: RandomNumberGenerator {
         func moveOut() async throws -> (stop: StorageError?, memos: [Memo]) {
             let exported: MarfaMemoStore.LocalExport
             do { exported = try await store.localExport() } catch let error as StorageError { return (error, []) }
-            if let stop = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites) { return (stop, []) }
-            return (nil, exported.memos)
+            let carried = Set(exported.deleted.map(\.id))
+            if let stop = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites, exportedDeleted: carried) { return (stop, []) }
+            return (nil, exported.memos + exported.deleted)
         }
         // Text held for another instance is copied only after reading that instance, which this fake has none of.
         func heldForAnotherInstance() async throws -> Bool {

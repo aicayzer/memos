@@ -68,6 +68,8 @@ struct MainView: View {
                     Button("Dismiss") { model.textWarning = nil }
                 }.padding(8)
             }
+            if let copy = model.conflictedCopy { conflictedCopyBanner(copy) }
+            if let made = model.conflictNotice { conflictNoticeBanner(made) }
             if let error = model.storageError {
                 Text(error).font(.caption).foregroundStyle(.red).padding(8)
             }
@@ -125,6 +127,24 @@ struct MainView: View {
                 }
         }
         .frame(minWidth: model.chromeMetrics.minWidth)
+    }
+
+    private func conflictedCopyBanner(_ copy: ConflictedCopy) -> some View {
+        HStack {
+            Text(copy.originalTitle.map { "This is a conflicted copy of \u{201C}\($0)\u{201D}. Marfa made it when two edits to that memo clashed." }
+                ?? "This is a conflicted copy. Marfa made it when two edits to a memo clashed, and that memo isn\u{2019}t here now.")
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            if copy.original != nil { Button("Open Original") { Task { await model.openOriginal() } } }
+        }.padding(8)
+    }
+
+    private func conflictNoticeBanner(_ copy: Memo.ID) -> some View {
+        HStack {
+            Text("This memo changed somewhere else as you edited it. Marfa kept that version on this memo and saved your edit as a conflicted copy.")
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Button("Open Copy") { Task { await model.openConflictedCopy() } }
+            Button("Dismiss") { model.dismissConflictNotice() }
+        }.padding(8)
     }
 
     private var bottomBar: some View {

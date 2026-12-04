@@ -273,7 +273,7 @@ final class Flag: Sendable {
         #expect(fake.writes.allSatisfy { $0.verdict == nil })
     }
 
-    @Test func aConflictedEditIsExplainedAndAStaleEditorIsStopped() async throws {
+    @Test func aConflictedEditStopsAStaleEditor() async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
         defer { try? FileManager.default.removeItem(at: cache) }
         let memo = try await store.create(markdown: "Shared\n")
@@ -283,8 +283,7 @@ final class Flag: Sendable {
         }
         _ = try await store.update(memo.id, markdown: "Mine\n", expecting: "Shared\n")
         await store.drained()
-        #expect(await store.status().problem
-            == "This memo changed in Marfa while you were editing it. Marfa kept both versions, and your edit is in a separate memo.")
+        #expect(await store.status().problem == nil)
 
         let answer = try #require(fake.writes.last { $0.kind == .updateItem })
         guard case .conflicted(let sibling?, _, _)? = answer.verdict else {
