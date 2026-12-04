@@ -140,7 +140,7 @@ struct MainView: View {
 
     private func conflictNoticeBanner(_ copy: Memo.ID) -> some View {
         HStack {
-            Text("This memo changed somewhere else as you edited it. Marfa kept that version here and saved your edit as a conflicted copy.")
+            Text("This memo changed somewhere else as you edited it. Marfa kept that version on this memo and saved your edit as a conflicted copy.")
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             Button("Open Copy") { Task { await model.openConflictedCopy() } }
             Button("Dismiss") { model.dismissConflictNotice() }

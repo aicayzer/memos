@@ -97,6 +97,27 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aTrashThatCannotTakeTheMemoStopsTheMoveOutAndKeepsIt() async throws {
+        let (store, root) = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await store.convertToMarfa(server: Self.server)
+        _ = try await store.create(markdown: "Stays\n")
+        let deleted = try await store.create(markdown: "Deleted offline\n")
+        try await store.delete(deleted.id)
+
+        let blocker = root.appending(path: "store.json.trash.json")
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        await #expect(throws: (any Error).self) { _ = try await store.convert(toMarkdown: false) }
+        #expect(try await store.marfaStatus() != nil)
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Stays\n"])
+
+        try FileManager.default.removeItem(at: blocker)
+        _ = try await store.convert(toMarkdown: false)
+        #expect(try await store.trashed().map(\.memo.markdown) == ["Deleted offline\n"])
+        #expect(try await store.list(matching: nil).map(\.markdown) == ["Stays\n"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func aMemoDeletedOfflineGoesToTheMacsTrashAfterMovingOutToAFolder() async throws {
         let trashed = Mutex<[String]>([])
         let (store, root) = try library(trash: { url in
