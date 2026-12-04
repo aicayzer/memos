@@ -8,8 +8,6 @@ import {
   type EditorOptions,
 } from '@withmarfa/inkkit'
 
-// The page the app loads, driven as the app drives it: through window.editor, with what the page
-// posts to the host collected. InkKit itself is reached only to type, as a key press does.
 type Message = Record<string, unknown>
 interface Bridge {
   setDiagnosticsEnabled(enabled: boolean): void
@@ -88,10 +86,8 @@ afterAll(async () => {
   await inkkit.destroy()
 })
 
-// Indented code, a fence that opens a list item, a fence inside one, blocks InkKit keeps as literal
-// Markdown (a footnote reference without a definition, an HTML block), and paragraphs it formats
-// around plain brackets and inline HTML: the places a person types in a memo written with Windows
-// line endings.
+// Fixture: the places a person types in a memo with Windows line endings, such as indented code, fences in list
+// items and literal-Markdown blocks.
 const memo = [
   '# Notes',
   '',
@@ -132,7 +128,6 @@ function open(text = memo): void {
   bridge().load(text, generation, `memo-${generation}`)
 }
 
-/** Puts the caret after `text`, or before it, in what the memo reads as. */
 function caret(text: string, before = false): void {
   const snapshot = inkkit.textSnapshot(generation)
   const found = snapshot.text.indexOf(text)
@@ -141,7 +136,6 @@ function caret(text: string, before = false): void {
   inkkit.selectTextRange({ snapshotId: snapshot.snapshotId, from: at, to: at })
 }
 
-/** Selects `text`. */
 function select(text: string): void {
   const snapshot = inkkit.textSnapshot(generation)
   const from = snapshot.text.indexOf(text)
@@ -149,7 +143,6 @@ function select(text: string): void {
   inkkit.selectTextRange({ snapshotId: snapshot.snapshotId, from, to: from + text.length })
 }
 
-/** What the host holds after a key: a snapshot, never a refusal. */
 function saved(): string {
   const snapshot = bridge().snapshot(generation)
   expect(snapshot).not.toHaveProperty('snapshotError')
@@ -285,8 +278,6 @@ describe('formatting', () => {
 
 describe('an edit that InkKit refuses', () => {
   const picture = `images/${'a'.repeat(64)}.png`
-  // Every entry the app sends an edit through, refused as another memo's, and with the message
-  // the app shows the person: native code shows `message` as it arrives.
   const other = 'Document changed'
   const stale = [
     ['a format', () => bridge().format('bold', null, generation - 1)],

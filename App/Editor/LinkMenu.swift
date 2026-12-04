@@ -1,6 +1,6 @@
 import AppKit
 
-/// What the person is offered on a link, in place of the web view's own items, which would try to load it here.
+// The web view's own link items would try to load the link here.
 enum LinkMenu {
     final class Scope: NSObject {
         let href: String

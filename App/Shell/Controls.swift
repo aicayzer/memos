@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Borderless controls show no hover on macOS; the glass chrome needs one. It wraps a
-/// button's label rather than replacing the button style, which drops the accessibility name.
+// Borderless buttons show no hover on macOS. Wrapping the label keeps the button style, whose replacement drops
+// the accessibility name.
 struct HoverHighlight<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -21,9 +21,6 @@ enum Chrome {
     static let maximumPaneWidth: CGFloat = 400
 }
 
-/// The size of the app's own controls: the title bar's actions, the formatting bar and the two glass
-/// circles. Compact is what the window is drawn for; standard matches a toolbar's own buttons, which
-/// the title bar's fixed height still has room for.
 struct ChromeMetrics: Equatable {
     let pillHeight: CGFloat
     let iconSize: CGFloat
@@ -32,10 +29,8 @@ struct ChromeMetrics: Equatable {
     let buttonHeight: CGFloat
     let circleSize: CGFloat
     let barHeight: CGFloat
-    /// Narrower and the formatting bar's controls crop.
     let minWidth: CGFloat
 
-    /// The formatting bar's buttons take the menus' glyphs, which need the extra couple of points.
     var barButtonHeight: CGFloat { buttonHeight + 2 }
 
     static let compact = ChromeMetrics(

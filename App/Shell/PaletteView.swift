@@ -7,7 +7,6 @@ struct PaletteItem: Identifiable {
     var symbol: String? = nil
     var shortcut: String? = nil
     var accented = false
-    /// The group the row sits in, shown as a label above the first of them.
     var section: String? = nil
     var enabled = true
     var restoresEditor = true
@@ -26,14 +25,10 @@ struct PaletteView: View {
     @State private var selected = 0
     @State private var rowsHeight: CGFloat = 0
 
-    /// Set rather than padded, so the palette's height at its tallest is known to whatever places it.
     static let fieldHeight: CGFloat = 42
     private static let rowHeight: CGFloat = 35
     private static let listPadding: CGFloat = 8
     private static let labelHeight: CGFloat = 24
-    /// Two group labels, seven rows of actions and a sliver of the eighth, so a longer list reads as one
-    /// that scrolls. The memo list, with its taller rows and no labels, is cut at the same height, so both
-    /// palettes are one size at their tallest.
     static let listHeight = listPadding + labelHeight * 2 + rowHeight * 7.45
     static let maxHeight = fieldHeight + 1 + listHeight
 

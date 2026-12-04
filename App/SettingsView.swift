@@ -7,18 +7,15 @@ struct SettingsView: View {
     @State private var login = LoginItemSettings()
     @State private var globalShortcut = KeyboardShortcuts.getShortcut(for: .toggleWindow)
     @State private var newMemoShortcut = KeyboardShortcuts.getShortcut(for: .newMemo)
-    /// The empty box a key is being typed into, below one of a shortcut's others.
     @State private var adding: ShortcutRow?
     @State private var hovered: ShortcutRow.ID?
     @State private var toastHeight: CGFloat = 0
-    /// The toast saying a default wasn't restored, taken down once one is.
     @State private var refusal: SettingsToast.ID?
 
     private static let tabHeight: CGFloat = 560
 
     private var hasShortcut: Bool { globalShortcut != nil }
 
-    /// The room the toast takes at the foot of the window, kept clear so it covers no setting.
     private var toastRoom: CGFloat { model.settingsToast == nil ? 0 : toastHeight }
 
     var body: some View {
@@ -32,7 +29,6 @@ struct SettingsView: View {
         .frame(width: 460)
         .tint(model.accentColor)
         .overlay(alignment: .bottom) { SettingsToastHost(height: $toastHeight) }
-        // Good news read by nobody is stale the next time Settings opens.
         .onDisappear { if model.settingsToast?.fades == true { model.settingsToast = nil } }
         // Otherwise the always-on-top memo window covers it.
         .background(WindowReader {
@@ -70,8 +66,6 @@ struct SettingsView: View {
                     .disabled(model.showInDock && !model.menuBarItem && !hasShortcut)
                 Toggle("Show in menu bar", isOn: $model.menuBarItem)
                     .disabled(model.menuBarItem && !model.showInDock && !hasShortcut)
-                // A menu of icons rather than a picker: what is chosen is already shown as the menu's own
-                // label, so a picker's check mark beside it would say it twice.
                 LabeledContent("Menu bar icon") {
                     Menu {
                         ForEach(MenuBarIcon.allCases) { icon in
@@ -118,7 +112,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    /// A switch with its explanation as the control's own second line.
     private func toggle(_ title: String, note: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             Text(title)
@@ -245,7 +238,6 @@ struct SettingsView: View {
                     Picker("Tint", selection: Binding(
                         get: { model.windowTint != nil },
                         set: { tinted in
-                            // A tint starts as the window's own color, so the well opens on what is on screen.
                             model.windowTint = tinted ? WindowBackdrop.baseColor(for: colorScheme) : nil
                         }
                     )) {
@@ -277,7 +269,6 @@ struct SettingsView: View {
     }
 
     private var storage: some View {
-        // The window takes this tab's own height, which changes with what Storage has to say.
         Form { StorageSettingsView() }
             .formStyle(.grouped)
             .scrollDisabled(true)
@@ -328,7 +319,6 @@ struct SettingsView: View {
         name == .toggleWindow ? "Show or hide Memos" : "New memo"
     }
 
-    /// The global hotkeys, but for the one asking when it is one of them.
     private static func globals(except name: KeyboardShortcuts.Name? = nil) -> [GlobalHotkey] {
         globalNames.filter { $0 != name }.map { GlobalHotkey(title: title(of: $0), chord: KeyboardShortcuts.getShortcut(for: $0)) }
     }
@@ -382,9 +372,6 @@ struct SettingsView: View {
         if model.settingsToast?.id == refusal { model.settingsToast = nil }
     }
 
-    /// A global hotkey takes its key before any window sees it, so it cannot be one the system, the app's
-    /// own menu or the other hotkey already uses; and pressed with no text field in mind, Option alone will
-    /// do as a modifier.
     private func recordGlobal(
         _ event: NSEvent, for name: KeyboardShortcuts.Name, into shortcut: Binding<KeyboardShortcuts.Shortcut?>
     ) -> Bool {
@@ -411,7 +398,6 @@ struct SettingsView: View {
                     label: row.key?.label,
                     conflict: row.key.flatMap { Self.others(sharing: $0, with: row.shortcut, in: conflicts) },
                     recordsOnAppear: row.isAdded,
-                    // A box being added is not the shortcut left empty, so it has no default to bring back.
                     onRestore: row.isAdded || row.shortcut.defaultKeys.isEmpty ? nil : { restore(row.shortcut) }
                 ) { event in
                     guard let recorded = KeyCombo(event: event), recorded.isShortcut,
@@ -469,7 +455,6 @@ struct SettingsView: View {
         NSColor(color).hexString.flatMap(NSColor.init(hexString:))
     }
 
-    // A custom color starts as a frozen copy of the system accent, resolved in the current appearance.
     private static func systemAccentSnapshot() -> NSColor? {
         var color: NSColor?
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {

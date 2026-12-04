@@ -1,6 +1,6 @@
 import AppKit
 
-/// Image tokens keep attachment positions independent of the HTML importer's data-URL support.
+// Image tokens keep attachment positions independent of the HTML importer's data-URL support.
 @MainActor
 enum MemoClipboard {
     static func supportedImage(_ data: Data) -> (bytes: Data, type: ImageType)? {
@@ -11,7 +11,7 @@ enum MemoClipboard {
         return (png, .png)
     }
 
-    /// Only ordered RTFD attachments establish an association with HTML images; preview bitmaps do not.
+    // Only ordered RTFD attachments establish an association with HTML images; preview bitmaps do not.
     static func replacingImageSources(in html: String, attachments: [[String: String]]) throws -> String? {
         let pattern = try NSRegularExpression(pattern: "<img\\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", options: [.caseInsensitive])
         let matches = pattern.matches(in: html, range: NSRange(location: 0, length: (html as NSString).length))
@@ -35,7 +35,7 @@ enum MemoClipboard {
         return result
     }
 
-    /// Cocoa's document metadata describes transport, not content. Inline its styles before importing the body.
+    // Cocoa's document metadata describes transport, not content. Inline its styles before importing the body.
     static func formattedHTML(from rich: NSAttributedString) throws -> String {
         let data = try rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.html])
         let document = String(decoding: data, as: UTF8.self)

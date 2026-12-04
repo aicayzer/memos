@@ -2,8 +2,6 @@ import AppKit
 import Marfa
 import SwiftUI
 
-/// What the person is shown before signing out: the alert's words and the writes it counted, which the store
-/// checks are still all that is unsent.
 struct PendingSignOut: Equatable {
     var prompt: SignOutPrompt
     var writes: UnsentWrites?
@@ -28,8 +26,6 @@ extension AppModel {
         marfaOwnerName = await MarfaAccount.ownerName(server: server)
     }
 
-    /// Clears what the last action said. A warning stays until the person dismisses it or another result takes
-    /// its place.
     private func beginSettingsAction() {
         storageError = nil
         if settingsToast?.kind != .warning { settingsToast = nil }
@@ -39,12 +35,10 @@ extension AppModel {
         settingsToast = SettingsToast(kind: .failure, message: message)
     }
 
-    /// How many memos the library holds, for the words of an alert.
     func memoCount() async -> Int {
         (try? await store.list(matching: nil).count) ?? 0
     }
 
-    /// Asks for a folder Memos made and says how many memos it holds, refusing any other folder.
     func chooseMarkdownFolder() async -> ChosenFolder? {
         guard let library = store as? LibraryStore, !convertingStorage else { return nil }
         NSApp.activate()
@@ -139,8 +133,6 @@ extension AppModel {
         await refreshStorage()
     }
 
-    /// Chooses whether Memos shows the notes in the Library or the Feed, and where new memos go. Nothing moves in
-    /// Marfa. Memos that leave the view stay in Marfa, and any text still on its way to them is sent.
     func setMarfaPlace(_ tier: MarfaPlace.Tier) async {
         guard !convertingStorage, let library = store as? LibraryStore, let old = storageStatus?.marfa?.tier, old != tier else { return }
         convertingStorage = true
@@ -156,7 +148,6 @@ extension AppModel {
         await refreshStorage()
     }
 
-    /// Sets the tags new memos get, typed separated by commas. Memos already there keep theirs.
     func setNewMemoTags(_ text: String) async {
         guard !convertingStorage, let library = store as? LibraryStore else { return }
         let tags = MarfaPlace.tags(from: text)
@@ -167,7 +158,6 @@ extension AppModel {
         await refreshStorage()
     }
 
-    /// After a new sign-in, the copy is opened again with it; queued changes are kept and sent.
     func marfaSignedIn() async {
         guard let library = store as? LibraryStore else { return }
         await library.signedIn()
@@ -176,8 +166,6 @@ extension AppModel {
         await refreshStorage()
     }
 
-    /// Lets go of the refused or held changes to tags and images that Settings has shown, so each memo shows what
-    /// Marfa holds.
     func letGoOfShownMarfaChanges(_ ids: Set<String>) async {
         guard !ids.isEmpty, let library = store as? LibraryStore else { return }
         await library.letGoOfShownMarfaChanges(ids)
@@ -185,7 +173,6 @@ extension AppModel {
         await refreshStorage()
     }
 
-    /// The words of the sign-out alert and the writes they count, or nil when there is no Marfa to sign out of.
     func prepareSignOut() async -> PendingSignOut? {
         guard let library = store as? LibraryStore, let status = storageStatus else { return nil }
         let inMarfa = status.mode == .marfa
@@ -199,14 +186,11 @@ extension AppModel {
         }
     }
 
-    /// Signs out of Marfa. Copying first leaves the memos inside Memos, so what was typed is kept; without
-    /// copying, Marfa's copy is removed from this Mac and the changes the alert counted are lost.
     func signOutOfMarfa(_ pending: PendingSignOut, copying: Bool) async {
         guard let library = store as? LibraryStore, !convertingStorage, let status = storageStatus,
               let place = status.marfa ?? status.retiredMarfa else { return }
         convertingStorage = true
         defer { convertingStorage = false }
-        // Without copying, text the store can't take goes to a file, so the sign-out isn't held up by it.
         var savedAside: URL?
         if copying {
             guard await flush() else { return }
@@ -228,7 +212,6 @@ extension AppModel {
                 if let writes = try await library.retiredMarfaUnsent() { try await library.forgetRetiredMarfa(confirming: writes) }
             } else if status.mode == .marfa {
                 guard let writes = pending.writes else {
-                    // Nothing was signed out, but the text already went to a file, so it is shown and named.
                     if let savedAside {
                         settingsToast = SettingsToast.notSignedOut(savedAside: true)
                         revealRecovered(savedAside)
@@ -255,7 +238,6 @@ extension AppModel {
 }
 
 struct StorageSettingsView: View {
-    /// What a sign-in sheet is for.
     private struct SignInRequest: Identifiable {
         let id = UUID()
         var address: String
@@ -277,7 +259,6 @@ struct StorageSettingsView: View {
     @State private var signOut: PendingSignOut?
     @State private var chosenFolder: ChosenFolder?
     @State private var tags = ""
-    /// The tag and image changes the tab has shown as not accepted, let go of when it closes.
     @State private var shownChanges: Set<String> = []
     @FocusState private var tagsFocused: Bool
 
@@ -305,12 +286,10 @@ struct StorageSettingsView: View {
         Group {
             storageSection(content)
             if let place = content.place { placeSection(place) }
-            // Markdown files have it in the folder's menu.
             if content.folder == nil { recoverySection(content) }
         }
         .tint(.primary)
-        // AppKit gives the tab's only text field focus when it opens, which would select the tags and let a key
-        // press replace them.
+        // AppKit focuses the tab's only text field on open, which would select the tags.
         .background(WindowReader { window in
             DispatchQueue.main.async {
                 if window.firstResponder is NSText { window.makeFirstResponder(nil) }
@@ -370,7 +349,7 @@ struct StorageSettingsView: View {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
     }
 
-    /// Asks to move only once the sign-in sheet has gone, since an alert can't open over a closing sheet.
+    // An alert can't open over a closing sheet.
     private func signInDismissed() {
         guard let server = signedInTo else { return }
         signedInTo = nil
@@ -386,7 +365,6 @@ struct StorageSettingsView: View {
             Picker("Keep memos", selection: Binding(get: { content.choice }, set: choose)) {
                 Text("Inside Memos").tag(StorageStatus.Mode.inside)
                 Text("As Markdown files").tag(StorageStatus.Mode.markdown)
-                // Choosing it asks for a sign-in first, which the ellipsis says; once chosen it is only a name.
                 Text(content.choice == .marfa ? "In Marfa" : "In Marfa…").tag(StorageStatus.Mode.marfa)
             }
             .disabled(!content.choosable)
@@ -445,7 +423,6 @@ struct StorageSettingsView: View {
         }
     }
 
-    /// Keeps the tags typed, then shows them as stored.
     private func commitTags() {
         let typed = tags
         Task {
@@ -588,7 +565,6 @@ struct StorageSettingsView: View {
     }
 
     #if DEBUG
-    /// Opens what a preview shows over the tab, so a screenshot can be taken of it.
     private func apply(_ preview: StoragePreview) {
         if let appearance = StoragePreview.appearance { NSApp.appearance = NSAppearance(named: appearance) }
         switch preview.dialog {

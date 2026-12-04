@@ -4,16 +4,13 @@ import WebKit
 
 private let log = Logger(subsystem: Bundle.main.bundleIdentifier!, category: "editor")
 
-/// Serves the memo's images to the page under a scheme of its own, so the editor is given the bytes it
-/// needs and no access to the disk. Only a path the image store wrote is answered.
 @MainActor
 final class ImageSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "memo-image"
-    /// The host is a constant: the page's images all come from the one store.
     static func url(for path: String) -> String { "\(scheme)://memo/\(path)" }
 
     private let images: any ImageStore
-    /// A task that has been stopped must not be replied to, and there is no way to ask whether it has.
+    // A stopped task must not be replied to, and there is no way to ask whether it has stopped.
     private var live: Set<ObjectIdentifier> = []
 
     init(images: any ImageStore) {

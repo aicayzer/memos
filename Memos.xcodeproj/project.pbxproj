@@ -594,7 +594,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/zsh;
-			shellScript = "set -euo pipefail\nexport PATH=\"$HOME/Library/pnpm:/opt/homebrew/bin:/usr/local/bin:$PATH\"\nexport CI=true\ncd \"$SRCROOT/editor\"\n# One build serves every xcodebuild call: rebuild only when an input is newer than the bundle.\nif [[ ! -f dist/index.html ]] || [[ -n \"$(find . \\( -name node_modules -o -name dist \\) -prune -o -type f -newer dist/index.html -print -quit)\" ]]; then\n  pnpm install --frozen-lockfile --silent\n  pnpm build --logLevel warn\nfi\nDEST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Editor\"\nmkdir -p \"$DEST\"\ncp dist/index.html \"$DEST/index.html\"\ncp dist/editor-version.json \"$DEST/editor-version.json\"\ncp -R dist/licenses \"$DEST/\"\n";
+			shellScript = "set -euo pipefail\nexport PATH=\"$HOME/Library/pnpm:/opt/homebrew/bin:/usr/local/bin:$PATH\"\nexport CI=true\ncd \"$SRCROOT/editor\"\nif [[ ! -f dist/index.html ]] || [[ -n \"$(find . \\( -name node_modules -o -name dist \\) -prune -o -type f -newer dist/index.html -print -quit)\" ]]; then\n  pnpm install --frozen-lockfile --silent\n  pnpm build --logLevel warn\nfi\nDEST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Editor\"\nmkdir -p \"$DEST\"\ncp dist/index.html \"$DEST/index.html\"\ncp dist/editor-version.json \"$DEST/editor-version.json\"\ncp -R dist/licenses \"$DEST/\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

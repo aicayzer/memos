@@ -9,6 +9,5 @@ extension KeyboardShortcuts.Name {
     #endif
 
     static let toggleWindow = Self("toggleWindow", initial: .init(.b, modifiers: devModifiers.union(.option)))
-    /// M for memo: near the other one without being a slip of the finger from it.
     static let newMemo = Self("newMemo", initial: .init(.m, modifiers: devModifiers.union([.control, .option])))
 }

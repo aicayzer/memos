@@ -2,10 +2,7 @@ import AppKit
 import Marfa
 import SwiftUI
 
-/// Signing in to a Marfa: the address, then the server's own page in a browser, or a code typed on another device.
-/// The same steps as Marfa for Mac's connect sheet.
 struct MarfaSignInSheet: View {
-    /// What the tick beside the address says about what is typed.
     private enum Check: Equatable {
         case checking, found, unanswered
     }
@@ -26,7 +23,6 @@ struct MarfaSignInSheet: View {
         self.signedIn = signedIn
     }
 
-    /// Signing in again keeps the address of the Marfa the memos are in.
     private var editable: Bool { purpose == .move }
 
     private var server: URL? { MarfaAccount.address(from: text) }
@@ -134,24 +130,20 @@ struct MarfaSignInSheet: View {
         check = (address, answered ? .found : .unanswered)
     }
 
-    /// What a sign-in is for: moving the memos into Marfa, or signing in again after Marfa refused the sign-in kept.
     enum Purpose {
         case move, again
     }
 
-    /// How a sign-in goes: a code typed on another device, the server's page in a browser, or the sign-in already kept.
     enum Step: Equatable {
         case code, browser, kept
     }
 
-    /// Signing in again never goes on with the sign-in kept, since Marfa refused it.
     static func step(withCode: Bool, purpose: Purpose, signedIn: () throws -> Bool) rethrows -> Step {
         if withCode { return .code }
         guard purpose == .move else { return .browser }
         return try signedIn() ? .kept : .browser
     }
 
-    /// Signs in, or, when moving in, goes straight on when a sign-in that allows everything Memos asks for is already kept.
     private func begin(withCode: Bool) {
         guard let url = server, !working else { return }
         working = true

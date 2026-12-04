@@ -1,7 +1,6 @@
 import Marfa
 import SwiftUI
 
-/// What an action in Settings says when it ends.
 struct SettingsToast: Equatable, Identifiable {
     enum Kind: Equatable {
         case success, warning, failure
@@ -27,14 +26,10 @@ struct SettingsToast: Equatable, Identifiable {
     var kind: Kind
     var message: String
 
-    /// Only good news goes by itself. The rest takes reading, so it waits to be dismissed.
     var fades: Bool { kind == .success }
 
-    /// Added to a sign-out's toast when text the store couldn't take went to a file.
     static let savedAsideNote = " Text that couldn\u{2019}t be saved is in a file in Unsaved Text."
 
-    /// Says what a sign-out did. Memos claims the sign-in ended at Marfa only when Marfa's answers proved it.
-    /// Text the store couldn't take and that went to a file is a reason to read the toast, so it stays until dismissed.
     static func signedOut(_ outcome: SignOutOutcome?, savedAside: Bool = false) -> SettingsToast {
         switch outcome {
         case .notConfirmed, .nothingKept:
@@ -47,7 +42,6 @@ struct SettingsToast: Equatable, Identifiable {
         }
     }
 
-    /// A sign-out that stopped after text went to a file: the file is the news.
     static func notSignedOut(savedAside: Bool) -> SettingsToast {
         SettingsToast(kind: .warning, message: "Memos didn\u{2019}t sign out of Marfa." + (savedAside ? savedAsideNote : ""))
     }
@@ -61,9 +55,7 @@ struct SettingsToast: Equatable, Identifiable {
     }
 }
 
-/// The toast at the foot of the Settings window.
 struct SettingsToastHost: View {
-    /// How far up the window the toast reaches.
     @Binding var height: CGFloat
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

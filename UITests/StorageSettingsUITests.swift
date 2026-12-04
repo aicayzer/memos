@@ -2,9 +2,6 @@ import AppKit
 import Darwin
 import XCTest
 
-/// Draws the Storage tab in each of its states in a real window, from the fixed values the Debug app shows under
-/// `MEMOS_STORAGE_PREVIEW`, and keeps a screenshot of each in light and dark. Without a Marfa to reach, the words and
-/// layout are what these look at; `StorageSettingsTests` covers what decides the words.
 @MainActor
 final class StorageSettingsUITests: XCTestCase {
     private enum Appearance: String {
@@ -92,7 +89,7 @@ final class StorageSettingsUITests: XCTestCase {
     func testSignOutWithUnsentChangesInLight() throws { try capture(.signOutWithUnsentChanges, .light) }
     func testSignOutWithUnsentChangesInDark() throws { try capture(.signOutWithUnsentChanges, .dark) }
 
-    /// The open menu is its own window, so it is only in a screenshot of the screen. This keeps the part over Settings.
+    // The open menu is its own window, so only a screenshot of the screen holds it.
     private func croppedScreen(to frame: CGRect) throws -> NSImage {
         let screen = XCUIScreen.main.screenshot().image
         let cgImage = try XCTUnwrap(screen.cgImage(forProposedRect: nil, context: nil, hints: nil))

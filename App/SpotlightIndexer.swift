@@ -40,7 +40,6 @@ final class SystemMemoSearchIndex: MemoSearchIndex {
     }
 }
 
-/// The store stays authoritative. Relaunch rebuilds the index, including changes made while the app was closed.
 @MainActor
 final class SpotlightIndexer: NSObject, CSSearchableIndexDelegate {
     private let store: any MemoStore

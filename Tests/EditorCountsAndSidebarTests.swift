@@ -98,7 +98,7 @@ struct EditorCountsAndSidebarTests {
         #expect(editor.counts == EditorCounts(characters: 14, words: 2))
     }
 
-    /// Waits for a layout the framework finishes on its own schedule; the expectation after it is the assertion.
+    // Layout finishes on the framework's own schedule; the expectation after the wait is the assertion.
     private func wait(until condition: () -> Bool) async throws {
         for _ in 0..<250 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
     }

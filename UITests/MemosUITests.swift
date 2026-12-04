@@ -343,7 +343,6 @@ final class MemosUITests: XCTestCase {
         app.typeKey("p", modifierFlags: .command)
         let search = app.textFields["Search memos…"]
         XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
-        // The overlay must take the first keystroke without an extra click.
         app.typeText(first)
         expectValue(first, in: search)
         app.typeKey(.return, modifierFlags: [])
@@ -407,7 +406,6 @@ final class MemosUITests: XCTestCase {
         let settings = app.windows["com_apple_SwiftUI_Settings_window"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
         selectTab("Shortcuts", in: settings)
-        // The first of the app's own shortcuts, after the two global ones.
         let remove = settings.buttons.matching(identifier: "Remove Shortcut").element(boundBy: 2)
         XCTAssertTrue(remove.waitForExistence(timeout: 5), settings.debugDescription)
         XCTAssertFalse(settings.buttons["Restore Default"].exists)
@@ -493,7 +491,6 @@ final class MemosUITests: XCTestCase {
         app.typeText("Disposable global shortcut memo")
         expectText("Disposable global shortcut memo", in: editor)
         let modifiers: XCUIElement.KeyModifierFlags = [.control, .option, .command]
-        // The shortcuts are Control-Option-Command-B (toggle) and -M (new memo), as launchMemos registers them.
         try GlobalShortcut.pressFromFinder("b", modifiers: modifiers)
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: editor)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
@@ -683,9 +680,7 @@ final class MemosUITests: XCTestCase {
         tab.click()
     }
 
-    /// Waits until the editor has loaded its memo and holds keyboard focus, which the app reports through the editor
-    /// view's accessibility identifier, and returns that document's generation. Typing earlier loses keys on a slow
-    /// runner. Pass the previous generation to wait for the next memo instead of the one already on screen.
+    // Typing earlier loses keys on a slow runner; pass the previous generation to wait for the next memo.
     @discardableResult
     private func waitForEditorInput(_ app: XCUIApplication, after previous: Int = 0,
                                     file: StaticString = #filePath, line: UInt = #line) -> Int {

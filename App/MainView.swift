@@ -22,9 +22,8 @@ struct MainView: View {
                 editorPane
             }
         }
-        // Over the whole window, so the palette is centered in it whether or not the pane is open. Before the
-        // safe area is ignored below, so the reader's height is the window's, title bar included, which the
-        // top-row floor counts on.
+        // Before the safe area is ignored below, so the reader's height includes the title bar, which the top-
+        // row floor counts on.
         .overlay {
             GeometryReader { geometry in
                 palette
@@ -37,7 +36,6 @@ struct MainView: View {
         .frame(minHeight: 240)
         // The backdrop fills the title bar too; a background alone stops at the safe area in a hosting view.
         .background { WindowBackdrop(opacity: model.windowOpacity, tint: model.backdropTint, blur: model.backdropBlur).ignoresSafeArea() }
-        // Hidden, but the title is what accessibility and Mission Control call the window.
         .onChange(of: model.title, initial: true) { model.window?.title = model.title }
 
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
@@ -46,7 +44,6 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             guard (note.object as? NSWindow) === model.window else { return }
             active = false
-            // A palette left open in a window that lost focus would still take the next keystrokes.
             if model.overlay == .palette || model.overlay == .browse { model.overlay = nil }
         }
         .onChange(of: model.overlay) { _, _ in
@@ -78,7 +75,6 @@ struct MainView: View {
             if let words = model.current != nil ? model.unavailable ?? model.signInPrompt : nil {
                 Text(words).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
             }
-            // With no memo to show, typing would be kept nowhere, so the editor gives way to the reason.
             let noMemo = model.current == nil ? model.unavailable : nil
             EditorView(editor: model.editor)
                 .opacity(noMemo == nil ? 1 : 0)
@@ -150,23 +146,19 @@ struct MainView: View {
                 .accessibilityLabel(model.formatBarHidden ? "Show Formatting Bar" : "Hide Formatting Bar")
                 .help(model.formatBarHidden ? "Show Formatting Bar" : "Hide Formatting Bar")
             }
-            // A set height, not a minimum: the bar's own controls can ask for a point or two more than the
-            // capsule draws, and the button, centered in whatever the tallest child is, would move with it.
+            // A set height: the bar's controls can ask for more than the capsule draws, and the button would
+            // move with them.
             .frame(height: model.chromeMetrics.barHeight)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
-        // The bar stays while the window is not key, as its close does; the Aa alone goes with the actions.
         // Opacity goes on the container: the glass it draws for its children ignores theirs.
         .opacity(model.formatBarHidden && !active ? 0 : 1)
         .allowsHitTesting(!model.formatBarHidden || active)
         .animation(.easeOut(duration: 0.15), value: active)
     }
 
-    // Set in from the sides and, at its tallest, centered a little above the middle of the window. The top is
-    // where a full palette puts it and stays there as results come and go, so the field never moves under
-    // the typing; a short window keeps the palette clear of the top row instead.
     private func paletteInsets(in height: CGFloat) -> EdgeInsets {
         let top = max(Chrome.rowHeight + 8, height * 0.4 - PaletteView.maxHeight / 2)
         return EdgeInsets(top: top, leading: 22, bottom: 16, trailing: 22)

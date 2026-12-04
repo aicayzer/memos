@@ -6,7 +6,6 @@ import Testing
         #expect(Memo.abbreviated("Shortcuts aren't right", to: 20) == "Shortcuts aren't…")
         #expect(Memo.abbreviated("Twenty characters!!!", to: 20) == "Twenty characters!!!")
         #expect(Memo.abbreviated("Twenty characters!!! and more", to: 20) == "Twenty characters!!!…")
-        // A long word keeps the full cut rather than falling back to a stub.
         #expect(Memo.abbreviated("A supercalifragilisticexpialidocious word", to: 20) == "A supercalifragilist…")
         #expect(Memo.abbreviated("https://example.com/a/long/path", to: 20) == "https://example.com/…")
         #expect(Memo.abbreviated("Short", to: 3) == "Sho…")

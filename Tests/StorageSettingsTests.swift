@@ -5,7 +5,6 @@ import Synchronization
 import Testing
 @testable import Memos
 
-/// What the Storage tab says in each state, decided from the store's state alone.
 @Suite struct StorageSettingsTests {
     private static let place = MarfaPlace(server: "https://marfa.castell.example", tier: .library, tags: [], store: "")
     private static let recovery = URL(fileURLWithPath: "/Previous Storage")
@@ -113,7 +112,6 @@ import Testing
         #expect(all.heldLines.count == 3)
     }
 
-    /// A dead write isn't among the unsent, so the count comes from the store, which counts each write that can still go.
     @Test func aChangeThatCantBeSentIsNotCountedAsOneToSend() async throws {
         let accepted = MarfaFixture.item("Accepted\n")
         let (store, fake, cache) = try await MarfaFixture.store(items: [accepted])
@@ -133,8 +131,6 @@ import Testing
         #expect(content.heldLines == ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."])
     }
 
-    /// A spent key holds an answer that applied none of the change, so Memos sends it again under a fresh key at once,
-    /// with no sign-in, and Settings never asks for one for it.
     @Test func aChangeOnASpentKeyIsSentAgainWithoutASignIn() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "storage-spent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -207,10 +203,8 @@ import Testing
         let refused = Self.content(MarfaStatus(connection: .following, unsent: 0, stuck: [.refused: 2]))
         #expect(refused.status == StorageContent.Status(text: "2 changes not sent", light: .orange))
         let all = Self.content(MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .heldBack: 1, .signIn: 1]))
-        // One of them waits for a sign-in, so Settings offers it.
         #expect(all.status == StorageContent.Status(text: "4 changes not sent", light: .orange, needsSignIn: true))
         #expect(all.heldLines.count == 3)
-        // Up to date only when nothing is unsent or held.
         #expect(Self.content(MarfaStatus(connection: .following, unsent: 0)).status?.text == "Up to date")
     }
 

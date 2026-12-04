@@ -38,8 +38,6 @@ struct AppendToMemoIntent: AppIntent {
 }
 
 extension MemoIntents {
-    /// Adds `text` to a memo. Text that can't go into it, because the memo changed elsewhere or is gone, becomes a
-    /// new memo with what the memo held, as an edit in the app does, and the message says so.
     static func append(_ text: String, to id: Memo.ID, in store: any MemoStore) async throws -> (memo: Memo, message: String?) {
         guard let found = try await store.get(id) else {
             let created = try await store.create(markdown: Memo.appending(text, to: ""))

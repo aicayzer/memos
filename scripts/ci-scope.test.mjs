@@ -27,8 +27,6 @@ test('an empty diff keeps the lanes', () => {
   assert.equal(needsBuild([]), true)
 })
 
-// A push to main keeps every lane, whatever the commit touches and whatever
-// the event carries as its base.
 const script = fileURLToPath(new URL('./ci-scope.mjs', import.meta.url))
 
 function scope(env) {

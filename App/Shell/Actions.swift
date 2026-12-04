@@ -1,8 +1,6 @@
 import Foundation
 
 extension AppModel {
-    /// Grouped by what they act on. Nothing is hidden when it cannot be run, so the order never moves
-    /// under the hands; a query drops the groups it empties and leaves the rest labeled.
     var paletteItems: [PaletteItem] {
         [
             PaletteItem(id: "new", title: "New Memo", symbol: "plus", shortcut: shortcuts.label(.newMemo), section: "Memo", restoresEditor: false) {

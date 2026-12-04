@@ -41,26 +41,18 @@ final class AppModel {
     var storageStatus: StorageStatus?
     var marfaStatus: MarfaStatus?
     var convertingStorage = false
-    /// How many memos a move into Marfa has brought in, while it runs.
     var marfaMove: MarfaMoveProgress?
-    /// The name the person gave themselves in Marfa, once Marfa has told it.
     var marfaOwnerName: String?
     var storageError: String?
     var spotlightError: String?
-    /// The result of an action in Settings, shown only there.
     var settingsToast: SettingsToast?
-    /// What happened to text being typed, shown in the memo window until dismissed.
     var textWarning: String?
-    /// Why Marfa didn't accept the memo on screen, which stays on this Mac.
     var notSent: String?
-    /// Why the memos can't be read or saved now, shown in the window until they can.
     var unavailable: String?
-    /// Asks for a sign-in in the window while memos still open and save, but go nowhere.
     var signInPrompt: String? {
         marfaStatus?.connection == .needsSignIn
             ? "Sign in to Marfa again to send your changes. In Settings, open Storage and choose Sign In Again." : nil
     }
-    /// A refused typed edit, shown briefly at the foot of the memo instead of an alert.
     var editNotice: String?
     @ObservationIgnored private var editNoticeTimer: Task<Void, Never>?
     @ObservationIgnored private var savedMarkdown: String?
@@ -81,7 +73,6 @@ final class AppModel {
         didSet { defaults.set(showEditorCount, forKey: Self.showEditorCountKey) }
     }
 
-    /// Off by default: a `/` typed on an empty line stays text until this is turned on.
     var slashCommands: Bool {
         didSet {
             defaults.set(slashCommands, forKey: Self.slashCommandsKey)
@@ -89,7 +80,6 @@ final class AppModel {
         }
     }
 
-    /// Typing aids and display options from Settings, each remembered under its own key.
     var editorPreferences: EditorPreferences {
         didSet {
             defaults.set(editorPreferences.pairBrackets, forKey: Self.pairBracketsKey)
@@ -104,7 +94,6 @@ final class AppModel {
         didSet { defaults.set(editorCountUnit.rawValue, forKey: Self.editorCountUnitKey) }
     }
 
-    /// Open and closed within a session; each launch starts from the setting.
     var sidePane: Bool
 
     var sidePaneWidth: CGFloat {
@@ -128,22 +117,18 @@ final class AppModel {
 
     private(set) var activationPolicyError: String?
 
-    /// 1 is the window color alone, 0 is glass alone.
     var windowOpacity: Double {
         didSet { defaults.set(windowOpacity, forKey: Self.windowOpacityKey) }
     }
 
-    /// The window color over the glass; nil is black or white by appearance.
     var windowTint: NSColor? {
         didSet { defaults.set(windowTint?.hexString, forKey: Self.windowTintKey) }
     }
 
-    /// Whether the tint and blur below apply; off, the window looks as it does by default.
     var advancedAppearance: Bool {
         didSet { defaults.set(advancedAppearance, forKey: Self.advancedAppearanceKey) }
     }
 
-    /// The glass under the window color; off lets the desktop show through unblurred.
     var windowBlur: Bool {
         didSet { defaults.set(windowBlur, forKey: Self.windowBlurKey) }
     }
@@ -178,14 +163,12 @@ final class AppModel {
         didSet { defaults.set(menuBarIcon.rawValue, forKey: Self.menuBarIconKey) }
     }
 
-    /// The app's own controls at a toolbar's size rather than the window's own, smaller one.
     var standardControls: Bool {
         didSet { defaults.set(standardControls, forKey: Self.standardControlsKey) }
     }
 
     var chromeMetrics: ChromeMetrics { standardControls ? .standard : .compact }
 
-    /// The memo's text size in points; headings and the rest scale with it.
     var textSize: Double {
         didSet {
             defaults.set(textSize, forKey: Self.textSizeKey)
@@ -205,7 +188,6 @@ final class AppModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var storeChangeTask: Task<Void, Never>?
 
-    /// Counts the store's changes from outside; lists keyed on it read again.
     private(set) var storeGeneration = 0
 
     static let defaultWindowOpacity = 0.6
@@ -223,7 +205,6 @@ final class AppModel {
     private static let editorCountUnitKey = "editorCountUnit"
     private static let sidePaneWidthKey = "sidePaneWidth"
     private static let sidePaneAtLaunchKey = "sidePaneAtLaunch"
-    /// Whether the autosaved frame has room for the pane.
     private static let paneRoomKey = "paneRoom"
     private static let menuBarItemKey = "menuBarItem"
     private static let showInDockKey = "showInDock"
@@ -238,13 +219,8 @@ final class AppModel {
 
     @ObservationIgnored private let presentError: @MainActor (any Error) -> Void
     @ObservationIgnored private let copyText: @MainActor (String) -> Void
-    /// Where text the store can't take is saved as a Markdown file before the app quits, the window closes or a
-    /// sign-out without copying.
     @ObservationIgnored var recoveryFolder = URL.applicationSupportDirectory.appending(path: "Unsaved Text")
-    /// Asks whether to save the unsaved text as a file and leave. A test stands in.
     @ObservationIgnored var offerRecovery: @MainActor (Leaving, URL) async -> Bool = { AppModel.askToSaveAside($0, in: $1) }
-    /// Shows the saved file. A test stands in.
-    /// Ends the sign-in at Marfa after a sign-out; a test replaces it so none reaches a server or the keychain.
     @ObservationIgnored var endMarfaSignIn: @MainActor (URL) async throws -> SignOutOutcome? = { try await MarfaAccount.signOut(server: $0) }
     @ObservationIgnored var revealRecovered: @MainActor (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
@@ -302,7 +278,6 @@ final class AppModel {
         windowOpacity = defaults.object(forKey: Self.windowOpacityKey) as? Double ?? Self.defaultWindowOpacity
         let storedTint = defaults.string(forKey: Self.windowTintKey).flatMap(NSColor.init(hexString:))
         windowTint = storedTint
-        // A tint chosen before the switch existed keeps applying.
         advancedAppearance = defaults.object(forKey: Self.advancedAppearanceKey) as? Bool ?? (storedTint != nil)
         windowBlur = defaults.object(forKey: Self.windowBlurKey) as? Bool ?? true
         accent = Accent(stored: defaults.string(forKey: Self.accentKey))
@@ -335,7 +310,7 @@ final class AppModel {
 
     func setDiagnosticsEnabled(_ enabled: Bool) {
         diagnostics.setEnabled(enabled)
-        // Updating the same recorder does not trigger the editor's property observer.
+        // Assigning the same recorder does not fire the editor's property observer.
         editor.diagnostics = diagnostics
     }
 
@@ -362,14 +337,11 @@ final class AppModel {
         presentError(MemoClipboardError.unavailable("Couldn’t copy the diagnostic report. Try again."))
     }
 
-    /// Shared files wait here for the service that took them; a sandboxed app's temporary items are not purged
-    /// by the system, so the folder is cleared at the next launch, when no transfer can still be reading it.
+    // Cleared at launch: the system does not purge a sandboxed app's temporary items.
     private static let shareFolder = FileManager.default.temporaryDirectory.appending(path: "Share")
 
     func didConvertStorage() { storeGeneration += 1 }
 
-    /// A move into Marfa gives some memos new IDs. The open memo, the history and the memo opened at launch
-    /// follow them before anything reads the new store, which no longer knows the old IDs.
     func followMovedIDs(_ moved: [Memo.ID: Memo.ID]) async {
         guard !moved.isEmpty else { return }
         history.remap(moved)
@@ -386,9 +358,6 @@ final class AppModel {
         }
     }
 
-    /// A place change leaves the open memo where it is in Marfa, so the window moves to a memo the new place shows
-    /// instead of editing one the store no longer holds. Text typed during the change never reached the store, so it
-    /// becomes a memo of the new place.
     func followPlace(from old: MarfaPlace.Tier, to new: MarfaPlace.Tier) async {
         guard let open = current else { return }
         do {
@@ -408,8 +377,6 @@ final class AppModel {
         }
     }
 
-    /// A memo deleted in Marfa while it had changes here comes back as a new memo; the open memo and the
-    /// history follow it like a conversion's new IDs.
     func followRecreatedMemos() async {
         guard let library = store as? LibraryStore else { return }
         await followMovedIDs(await library.takeRecreated())
@@ -423,8 +390,6 @@ final class AppModel {
         await ImageSweep.run(store: store, images: images, alsoKeeping: [current?.markdown].compactMap(\.self))
     }
 
-    /// The memo opened last, else the newest, else a new one. A store that can't answer yet leaves the window
-    /// saying why, and the next store change tries again.
     private func showFirstMemo() async {
         do {
             let memos = try await store.list(matching: nil)
@@ -490,7 +455,7 @@ final class AppModel {
 
     func toggleFavorite(_ memo: Memo) async {
         do {
-            // The file's memo may lag an edit that has not saved yet; only the flag is taken from it.
+            // The file's memo may lag an unsaved edit; only the flag is taken from it.
             let saved = try await store.setFavorite(memo.id, !memo.favorite)
             if current?.id == memo.id {
                 current?.favorite = saved.favorite
@@ -502,7 +467,6 @@ final class AppModel {
         }
     }
 
-    /// Where deleting this memo would put it, which the confirmation promises.
     private func removal(of id: Memo.ID) async throws -> Removal {
         guard let library = store as? LibraryStore else { return .permanent }
         return try await library.removal(of: id)
@@ -514,7 +478,6 @@ final class AppModel {
         await deleteMemo(current)
     }
 
-    /// Asks first, naming the memo, whether or not it is the open one.
     func deleteMemo(_ memo: Memo) async {
         guard !convertingStorage else { return }
         showWindowIfHidden()
@@ -540,8 +503,6 @@ final class AppModel {
         await delete(memo)
     }
 
-    /// The delete itself, once it is agreed. Deleting the open memo shows what followed it in browse order;
-    /// deleting another leaves the open one alone.
     func delete(_ memo: Memo) async {
         // The Trash keeps the text as typed, so what is on screen is saved first.
         if current?.id == memo.id, !(await flush()) { return }
@@ -588,8 +549,7 @@ final class AppModel {
         unsaved = nil
     }
 
-    /// Settings is a SwiftUI scene with no handle the app can hold; its menu item is what opens it, and
-    /// the selector behind that is only reachable when the menu bar is there.
+    // OpenSettingsAction exists only in a view's environment, so this performs the menu item.
     func showSettings() {
         NSApp.activate()
         for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
@@ -601,7 +561,6 @@ final class AppModel {
         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 
-    /// Dropped images are kept and shown; anything else still reads as its path.
     private func dropped(_ urls: [URL], at point: CGPoint) async {
         let documentID = current?.id
         var references: [ImageReference] = []
@@ -614,7 +573,6 @@ final class AppModel {
             } else if (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)?.conforms(to: .image) == true {
                 refused = true
             } else {
-                // A folder's path as Finder copies it, without the slash a URL carries.
                 let path = url.path(percentEncoded: false)
                 paths.append(path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path)
             }
@@ -639,7 +597,6 @@ final class AppModel {
         return path.map { ImageReference(path: $0, alt: name.replacing("|", with: " ")) }
     }
 
-    /// Every shortcut's action, for the keys the menu does not carry.
     func perform(_ shortcut: Shortcut) {
         guard !convertingStorage else { return }
         switch shortcut {
@@ -724,8 +681,6 @@ final class AppModel {
         }
     }
 
-    /// An export stands alone: the images the memo refers to go into a folder of that name beside it, so
-    /// the relative paths in the file still find them.
     private func copyImages(of markdown: String, besideFileAt url: URL) async throws {
         let used = ImageReference.references(in: markdown)
         guard !used.isEmpty else { return }
@@ -739,7 +694,6 @@ final class AppModel {
         }
     }
 
-    /// Shares the memo as a markdown file, from a picker hanging under the title.
     func share() async {
         showWindowIfHidden()
         guard await flush() else { return }
@@ -780,18 +734,15 @@ final class AppModel {
         // Shrinking the frame can compress the departing split view before it
         // disappears. That layout is not a divider adjustment.
         sidePaneWidth = rememberedWidth
-        // Closing takes the search field with it; typing should land in the memo again.
         if !sidePane { editor.focus() }
     }
 
-    /// The pane takes its room on the left, so the memo stays where it is, and gives it back on closing.
     private func resizeWindow(forPane open: Bool) {
         guard let window else { return }
         let delta = open ? (sidePaneWidth + 1) : -(sidePaneWidth + 1)
         var frame = window.frame
         frame.origin.x -= delta
         frame.size.width += delta
-        // Against the screen edge, what does not fit on the left goes on the right.
         if let screen = window.screen {
             frame.origin.x = max(frame.origin.x, min(window.frame.minX, screen.visibleFrame.minX))
         }
@@ -799,7 +750,6 @@ final class AppModel {
         defaults.set(open, forKey: Self.paneRoomKey)
     }
 
-    /// The list as browse and the side pane show it; a failure logs and shows nothing rather than stale rows.
     func memos(matching query: String) async -> [Memo] {
         do {
             return try await store.list(matching: query)
@@ -853,7 +803,6 @@ final class AppModel {
             ? nil : "Could not update Dock visibility. Try changing the setting again."
     }
 
-    /// Key without activating: the app in front keeps the menu bar, this panel takes the keyboard.
     func showWindow() {
         guard let window else { return }
         editor.releaseFocus()
@@ -862,7 +811,6 @@ final class AppModel {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// When the app is the one in front, hiding it hands focus back to the previous app; otherwise the panel alone goes.
     func toggleWindow() {
         if let window, window.isKeyWindow, window.isVisible {
             Task {
@@ -874,7 +822,6 @@ final class AppModel {
         }
     }
 
-    /// A visible panel under another app's focus needs the keyboard back as much as a closed one needs showing.
     private func showWindowIfHidden() {
         if window?.isKeyWindow != true { showWindow() }
     }
@@ -882,7 +829,7 @@ final class AppModel {
     private func applyWindowLevel() {
         guard let window else { return }
         window.level = floating ? .floating : .normal
-        // On top means on every space too, including over full-screen apps; the flags the panel starts with stay.
+        // Over full-screen apps and every space; the flags the panel starts with stay.
         var behavior = windowBehavior
         if floating {
             behavior.remove(.fullScreenPrimary)
@@ -901,15 +848,11 @@ final class AppModel {
         await open(id, recording: false)
     }
 
-    /// `quietly` is for a save nobody asked for: a store that can't take it is told in the window, not in an alert.
-    /// `answeringUnavailable` is for a caller that offers its own way out when the store can't take the text, so the
-    /// failure raises no alert here.
     @discardableResult
     func flush(quietly: Bool = false, answeringUnavailable: Bool = false) async -> Bool {
         await flushOutcome(quietly: quietly, answeringUnavailable: answeringUnavailable) == .saved
     }
 
-    /// How a flush ended. Only `.unavailable` means the text on screen reached the app but the store can't take it.
     enum FlushOutcome: Equatable, Sendable {
         case saved, unavailable, failed
     }
@@ -927,7 +870,6 @@ final class AppModel {
                     self.current?.markdown = live
                 }
             } catch MemoEditorError.notReady where quietly {
-                // A memo still loading holds nothing typed.
                 return .failed
             } catch {
                 report(error)
@@ -937,8 +879,6 @@ final class AppModel {
         return await save(quietly: quietly, answeringUnavailable: answeringUnavailable)
     }
 
-    /// Whether the app may quit or the window close. Text the store can't take is never dropped: the person chooses
-    /// to save it as a Markdown file, which is shown, and then leaves; otherwise everything stays as it is.
     func flushForLeaving(_ leaving: Leaving) async -> Bool {
         switch await flushOutcome(answeringUnavailable: true) {
         case .saved: return true
@@ -958,14 +898,11 @@ final class AppModel {
 
     var hasUnsavedText: Bool { unsaved != nil }
 
-    /// The date and time, in the given zone, that start the name of a file saved aside.
     static func recoveryStamp(for date: Date, in zone: TimeZone) -> String {
         date.formatted(Date.ISO8601FormatStyle(timeZone: zone).year().month().day().dateSeparator(.dash)
             .time(includingFractionalSeconds: false).timeSeparator(.omitted)).replacingOccurrences(of: "T", with: " ")
     }
 
-    /// Saves the text the store couldn't take as a new Markdown file in the recovery folder. The text stays unsaved
-    /// in the window, so a store that comes back still takes it.
     @discardableResult
     func keepUnsavedAside() throws -> URL {
         guard let text = unsaved else { throw CocoaError(.fileNoSuchFile) }
@@ -1029,14 +966,12 @@ final class AppModel {
         }
     }
 
-    /// For the tests: a pending store change and save have landed.
     func settle() async {
         await storeChangeTask?.value
         await saveTask?.value
     }
 
-    /// The store's folder changed. The app's own writes land here too, a few events per save, so the look
-    /// waits for the burst to end; the memo on screen is reread unless an edit is on its way to the file.
+    // The app's own writes land here too, a few events per save: wait for the burst to end.
     func storeChanged() {
         guard !convertingStorage else { return }
         storeChangeTask?.cancel()
@@ -1048,7 +983,6 @@ final class AppModel {
             storeGeneration += 1
             await refreshNotSent()
             guard let id = current?.id else {
-                // The window is still waiting for its first memo.
                 if unavailable != nil, !Task.isCancelled { await showFirstMemo() }
                 return
             }
@@ -1062,7 +996,6 @@ final class AppModel {
                 guard !Task.isCancelled, current?.id == id, unsaved == nil else { return }
                 unavailable = nil
                 guard let fresh else {
-                    // Deleted elsewhere: the memo after it, or a new one.
                     let memo: Memo
                     if let next = try await store.list(matching: nil).first { memo = next } else { memo = try await store.create(markdown: "") }
                     guard !Task.isCancelled, current?.id == id, unsaved == nil else { return }
@@ -1076,7 +1009,6 @@ final class AppModel {
                     current?.updatedAt = fresh.updatedAt
                 }
             } catch MemoStoreError.unavailable(let words) {
-                // The memo on screen stays; nothing is read over it.
                 unavailable = words
             } catch {
                 report(error)
@@ -1128,7 +1060,6 @@ final class AppModel {
                 return .failed
             }
         } catch MemoStoreError.missing {
-            // Deleted elsewhere while being written: the text on screen becomes a memo again, in place.
             do {
                 let recreated = try await store.create(markdown: markdown)
                 if current?.id == id {
@@ -1197,8 +1128,7 @@ enum Accent: Equatable {
     case system
     case custom(NSColor)
 
-    /// Also the app's global accent (project.yml), so AppKit draws its own controls in it, the Settings
-    /// toolbar's selected tab among them, when the system accent is Multicolor.
+    // The app's global accent (project.yml), so AppKit draws its controls in it when the system accent is Multicolor.
     static let standardColor = NSColor(named: "AccentColor")!
 
     init(stored: String?) {
@@ -1217,7 +1147,6 @@ enum Accent: Equatable {
         }
     }
 
-    /// nil follows the system accent.
     var color: NSColor? {
         switch self {
         case .standard: Self.standardColor
@@ -1255,12 +1184,10 @@ struct History: Equatable {
         return ids[index]
     }
 
-    /// A memo that took a new ID keeps its places in the stack.
     mutating func remap(_ moved: [Memo.ID: Memo.ID]) {
         ids = ids.map { moved[$0] ?? $0 }
     }
 
-    /// A deleted memo leaves the stack altogether; the place in it moves back by what went before.
     mutating func remove(_ id: Memo.ID) {
         guard index >= 0 else { return }
         let removedBefore = ids[..<index].count { $0 == id }

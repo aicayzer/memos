@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// In a nonactivating AppKit panel, SwiftUI's initial focus request can leave the editor as
-/// first responder. Transfer focus only after this field belongs to the key window.
+// In a nonactivating panel, SwiftUI's initial focus request can leave the editor first responder; move focus
+// once this field belongs to the key window.
 struct OverlaySearchField: NSViewRepresentable {
     let placeholder: String
     @Binding var text: String
@@ -134,7 +134,6 @@ final class OverlayTextField: NSTextField {
     }
 }
 
-/// Retain initial keystrokes until the destination field or document is ready.
 final class PendingInputResponder: NSResponder {
     private var events: [NSEvent] = []
     override var acceptsFirstResponder: Bool { true }

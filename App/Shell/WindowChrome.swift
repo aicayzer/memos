@@ -1,7 +1,5 @@
 import AppKit
 
-/// The system window buttons and window shape: close stays live and red, minimize and zoom are
-/// disabled, and all three hide while the window is not key.
 @MainActor
 final class WindowChrome: NSObject {
     private weak var window: NSWindow?
@@ -10,13 +8,11 @@ final class WindowChrome: NSObject {
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
         self.window = window
-        // An empty unified toolbar gives the tall title bar the buttons are centered in.
         window.toolbar = NSToolbar()
         window.toolbarStyle = .unified
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
-        // The backdrop draws the rounder shape; the window itself paints nothing.
         window.isOpaque = false
         window.backgroundColor = .clear
 

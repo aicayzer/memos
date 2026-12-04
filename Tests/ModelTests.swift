@@ -18,7 +18,6 @@ import Testing
         return (model, store, editor)
     }
 
-    /// A store that refuses to answer until it is back.
     private actor AwayStore: MemoStore {
         private var away: Bool
         private let memos: ChangeableStore
@@ -71,7 +70,6 @@ import Testing
         #expect(model.unavailable == "Sign in.")
         #expect(editor.text == "Kept and typed")
         #expect(alerts == 0)
-        // Closing or quitting says why it can't, rather than losing the text.
         #expect(await model.flush() == false)
         #expect(alerts == 1)
 
@@ -111,7 +109,6 @@ import Testing
         let file = try #require(revealed.first)
         #expect(file.deletingLastPathComponent().resolvingSymlinksInPath() == model.recoveryFolder.resolvingSymlinksInPath() && file.pathExtension == "md")
         #expect(try String(contentsOf: file, encoding: .utf8) == "Kept and typed")
-        // The text is also still in the window, so a store that comes back takes it.
         await store.set(away: false)
         model.storeChanged()
         await model.settle()
@@ -137,8 +134,8 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: model.recoveryFolder.path))
     }
 
-    /// 12:00 UTC on 1 December 2026 is already 2 December on Kiritimati (UTC+14), a zone no machine running these
-    /// tests is likely to be in, so a stamp in UTC or in the machine's zone fails here.
+    // 12:00 UTC on 1 December 2026 is already 2 December on Kiritimati (UTC+14), so a stamp in UTC or the
+    // machine's zone fails here.
     @Test func theSavedFileIsNamedWithTheTimeInTheZoneItIsGivenNotUTC() throws {
         let noon = try #require(ISO8601DateFormatter().date(from: "2026-12-01T12:00:00Z"))
         let kiritimati = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
@@ -157,8 +154,6 @@ import Testing
         #expect(stamp >= before && stamp <= after)
     }
 
-    /// A library in Marfa whose copy stops answering after the window opened on a memo, as a copy does while it fills
-    /// again or after Marfa refuses its key. Text is then typed over the memo, and the store can't take it.
     private func marfaModel(typing text: String) async throws -> (AppModel, LibraryStore, FakeEditor, URL) {
         let root = try temporaryFolder()
         let noteType = try await MarfaFixture.noteType()
@@ -492,7 +487,6 @@ import Testing
     @Test func theTrashKeepsTheTextOnScreenAndGivesItBack() async throws {
         let (model, store, editor) = await model("Open\n")
         let opened = try #require(model.current)
-        // Typed, and not yet saved.
         editor.type("Open, edited\n")
         await model.delete(opened)
         let kept = try await model.trashedMemos()

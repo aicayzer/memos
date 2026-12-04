@@ -4,8 +4,6 @@ import SwiftUI
 
 private let log = Logger(subsystem: Bundle.main.bundleIdentifier!, category: "shortcuts")
 
-/// The app's shortcuts in one place: the menus, the palette, the editor's keymap and Settings read it, so
-/// they cannot disagree. The keys themselves come from `ShortcutSettings`, which starts from `defaultKeys`.
 enum Shortcut: String, CaseIterable, Identifiable {
     case newMemo, duplicate, delete, favorite, browse, back, forward, copyMarkdown, saveAs, find, palette, sidePane
     case heading1, heading2, heading3, paragraph, bold, italic, strikethrough, code, codeBlock, quote
@@ -13,7 +11,6 @@ enum Shortcut: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// Editor shortcuts are handled by the web editor, the rest by the app.
     var isEditor: Bool {
         switch self {
         case .newMemo, .duplicate, .delete, .favorite, .browse, .back, .forward, .copyMarkdown, .saveAs, .find, .palette, .sidePane:
@@ -59,7 +56,6 @@ enum Shortcut: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Every title its menu item can carry. Two of them say what choosing them will do.
     var menuTitles: [String] {
         switch self {
         case .favorite: ["Favorite Memo", "Unfavorite Memo"]
@@ -68,7 +64,6 @@ enum Shortcut: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The editor's defaults are InkKit's, so nothing moves for anyone used to them.
     var defaultKeys: [KeyCombo] {
         switch self {
         case .newMemo: [KeyCombo("n", [.command])]
@@ -102,8 +97,6 @@ enum Shortcut: String, CaseIterable, Identifiable {
     }
 }
 
-/// One key with its modifiers, in the web's key names ("b", "ArrowLeft", "Enter"), which every consumer can be
-/// derived from: the menu's key equivalent, the palette's label, ProseMirror's binding and an event to match.
 struct KeyCombo: Hashable, Codable, Sendable {
     var key: String
     var modifiers: Modifiers
@@ -121,9 +114,7 @@ struct KeyCombo: Hashable, Codable, Sendable {
         self.modifiers = modifiers
     }
 
-    /// The key the event carries, or nil for a dead key, an unreadable character or a special key the web has
-    /// no name for. Letters are read from the layout without modifiers, so Option-3 on a British keyboard is
-    /// the 3 key, with shift a modifier rather than a case; shifted punctuation and digits keep their glyph.
+    // Letters are read without modifiers, so Option-3 on a British keyboard is the 3 key.
     init?(event: NSEvent) {
         let flags = event.modifierFlags
         var modifiers: Modifiers = []
@@ -168,13 +159,11 @@ struct KeyCombo: Hashable, Codable, Sendable {
 
     var isFunctionKey: Bool { key.hasPrefix("F") && key.count > 1 }
 
-    /// A character alone would type; shortcuts need Command or Control, a function key, or Option with an arrow.
     var isShortcut: Bool {
         isFunctionKey || !modifiers.isDisjoint(with: [.command, .control])
             || (modifiers.contains(.option) && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].contains(key))
     }
 
-    /// A global hotkey is pressed with no text field in mind, so Option alone will do as well.
     var isHotkey: Bool {
         isFunctionKey || !modifiers.isDisjoint(with: [.command, .control, .option])
     }
@@ -188,8 +177,6 @@ struct KeyCombo: Hashable, Codable, Sendable {
         return flags
     }
 
-    /// The menu item this key already triggers, if any: a global hotkey on it would take the key first. Items
-    /// with a title in `skipping`, but not their submenus, are passed over.
     @MainActor
     func menuItem(in menu: NSMenu, skipping: Set<String> = []) -> NSMenuItem? {
         guard let equivalent = Self.keyEquivalent(for: key).map({ String($0.character) }) else { return nil }
@@ -208,7 +195,6 @@ struct KeyCombo: Hashable, Codable, Sendable {
         return nil
     }
 
-    /// As the palette and Settings show it, modifiers in the system's order.
     var label: String {
         var label = ""
         if modifiers.contains(.control) { label += "⌃" }
@@ -228,7 +214,6 @@ struct KeyCombo: Hashable, Codable, Sendable {
         glyphs[key] ?? key.uppercased()
     }
 
-    /// For the menu; nil when the key has no key equivalent, which the menu then shows without one.
     var keyboardShortcut: KeyboardShortcut? {
         guard let equivalent = Self.keyEquivalent(for: key) else { return nil }
         var eventModifiers: EventModifiers = []
@@ -254,7 +239,6 @@ struct KeyCombo: Hashable, Codable, Sendable {
         return key.count == 1 ? KeyEquivalent(Character(key)) : nil
     }
 
-    /// ProseMirror's name for the binding: "Shift-Mod-b", "Mod-Alt-1", "Mod-ArrowLeft".
     var prosemirror: String {
         var parts: [String] = []
         if modifiers.contains(.shift) { parts.append("Shift") }
@@ -266,7 +250,6 @@ struct KeyCombo: Hashable, Codable, Sendable {
     }
 }
 
-/// The keys in use, the defaults with the user's changes over them, kept in the defaults as JSON.
 @MainActor
 @Observable
 final class ShortcutSettings {
@@ -292,7 +275,6 @@ final class ShortcutSettings {
                 log.error("shortcuts unreadable, defaults used: \(error.localizedDescription, privacy: .public)")
             }
         }
-        // A shortcut that no longer exists has nothing to show its override on.
         overrides = stored.filter { Shortcut(rawValue: $0.key) != nil }
     }
 
@@ -316,8 +298,6 @@ final class ShortcutSettings {
         overrides = [:]
     }
 
-    /// Puts one shortcut's default keys back, unless a global hotkey is on one of them: then nothing changes and
-    /// the answer says why.
     func restore(_ shortcut: Shortcut, globals: [GlobalHotkey]) -> String? {
         for key in shortcut.defaultKeys {
             if let holder = ShortcutClash.holder(of: key, globals: globals) {
@@ -328,14 +308,12 @@ final class ShortcutSettings {
         return nil
     }
 
-    /// The first key, for the menu and the palette.
     func first(_ shortcut: Shortcut) -> KeyCombo? { keys(for: shortcut).first }
 
     func label(_ shortcut: Shortcut) -> String? { first(shortcut)?.label }
 
     func keyboardShortcut(_ shortcut: Shortcut) -> KeyboardShortcut? { first(shortcut)?.keyboardShortcut }
 
-    /// Keys given to more than one shortcut, each with the others that share it.
     var conflicts: [KeyCombo: [Shortcut]] {
         var owners: [KeyCombo: [Shortcut]] = [:]
         for shortcut in Shortcut.allCases {
@@ -344,9 +322,7 @@ final class ShortcutSettings {
         return owners.filter { $0.value.count > 1 }
     }
 
-    /// Every key of the app's own shortcuts, for the window to match. The menu is offered the event first,
-    /// so this is what answers a key it has no item for, or cannot carry, before the web view claims it. A
-    /// key some other shortcut shows as its first stays with the menu, so what the menu shows is what happens.
+    // The menu sees the event first; a key another shortcut shows as its first stays with the menu.
     var windowKeys: [(key: KeyCombo, shortcut: Shortcut)] {
         let shown = Dictionary(
             Shortcut.allCases.compactMap { shortcut in first(shortcut).map { ($0, shortcut) } },
@@ -359,13 +335,10 @@ final class ShortcutSettings {
         }
     }
 
-    /// The editor's bindings, by shortcut name, for the web editor's keymap.
     var editorKeymap: [String: [String]] {
         Dictionary(uniqueKeysWithValues: Shortcut.editor.map { ($0.rawValue, keys(for: $0).map(\.prosemirror)) })
     }
 
-    /// The Shortcuts tab's lines for these shortcuts: one per key, an empty box for a shortcut without any,
-    /// and the box being added, if it belongs to one of them, where its key will go.
     func rows(for shortcuts: [Shortcut], adding: ShortcutRow? = nil) -> [ShortcutRow] {
         shortcuts.flatMap { shortcut -> [ShortcutRow] in
             let keys = keys(for: shortcut)
@@ -378,8 +351,6 @@ final class ShortcutSettings {
         }
     }
 
-    /// Takes a typed key for the row: in place of its own, or into the place an empty box holds. Should the
-    /// row's key have moved from under the box, the typed key still lands, at the end.
     func record(_ key: KeyCombo, in row: ShortcutRow) {
         var keys = keys(for: row.shortcut)
         if row.key == nil {
@@ -392,7 +363,6 @@ final class ShortcutSettings {
         setKeys(keys, for: row.shortcut)
     }
 
-    /// Removes the row's key, if it is still where the row had it.
     func clear(_ row: ShortcutRow) {
         var keys = keys(for: row.shortcut)
         guard let key = row.key, keys.indices.contains(row.index), keys[row.index] == key else { return }
@@ -401,18 +371,13 @@ final class ShortcutSettings {
     }
 }
 
-/// One line of the Shortcuts tab: a key of a shortcut, or the empty box a key is typed into.
 struct ShortcutRow: Identifiable {
     let shortcut: Shortcut
-    /// The key's place among the shortcut's keys, or the place a typed one will take.
     let index: Int
     let key: KeyCombo?
-    /// A box put below a key to type another one into.
     var isAdded = false
 
-    /// Distinct per shortcut and per key, so the grouped form never shows one line's title on another.
     var id: String { "\(shortcut.rawValue)-\(isAdded ? "added" : String(index))" }
 
-    /// The first line carries the shortcut's title.
     var isFirst: Bool { index == 0 }
 }

@@ -14,7 +14,6 @@ struct WindowBackdrop: View {
         .clipShape(.rect(cornerRadius: Chrome.cornerRadius))
     }
 
-    // Black rather than the system window color, so the blur's own tint comes through.
     static func baseColor(for scheme: ColorScheme) -> NSColor {
         scheme == .dark ? .black : .white
     }

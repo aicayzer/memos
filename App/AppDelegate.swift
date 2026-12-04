@@ -15,10 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var startup: Task<Void, Never>?
     private var pendingMemoID: UUID?
 
-    /// The test host must not touch the real store or defaults, and must not hand over to a running app.
     nonisolated static let isTestHost = ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("XCTest") }
 
-    /// One fixed folder, cleared at launch and at exit: a host the test runner kills cannot pile up files.
     nonisolated static let testHostFolder = FileManager.default.temporaryDirectory.appending(path: "memos-test-host")
 
     override init() {
@@ -33,7 +31,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             : AppModel(store: store, images: store)
         super.init()
         #if DEBUG
-        // Storage previews draw fixed values and must not watch or index a memo library.
         if StoragePreview.current != nil { return }
         #endif
         if Self.isTestHost { KeyboardShortcuts.isEnabled = false }
@@ -88,7 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// memos://memo/<id> opens a memo.
     func application(_ application: NSApplication, open urls: [URL]) {
         // The Marfa sign-in's redirect is answered by its web session, not here.
         for url in urls where !MarfaAccount.isSignInRedirect(url) {

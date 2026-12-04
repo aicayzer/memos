@@ -2,9 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-// Prose, agent environment settings and ignore rules cannot change a build, so
-// a pull request that touches only these runs no check lanes. LICENSE is not
-// here: the editor build copies it into the app bundle.
+// LICENSE is not inert: the editor build copies it into the app bundle.
 export function needsBuild(paths) {
   const inert = (path) =>
     /^(README|AGENTS|CLAUDE|DEVELOPMENT|RELEASING)\.md$/.test(path) ||
@@ -19,7 +17,6 @@ if (
 ) {
   const { EVENT, BASE, HEAD, GITHUB_OUTPUT } = process.env
   let build = true
-  // Pushes to main, manual runs and missing history keep every lane.
   if (EVENT === 'pull_request' && BASE && !/^0+$/.test(BASE) && HEAD) {
     const paths = execFileSync(
       'git',

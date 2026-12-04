@@ -6,7 +6,6 @@ import WebKit
 private let log = Logger(subsystem: Bundle.main.bundleIdentifier!, category: "editor")
 private let retryableSnapshotCodes: Set<String> = ["not-ready", "stale-document", "composition", "operation-pending", "preservation"]
 
-/// The memo's text size, in points. The stylesheet's own default is Medium's.
 enum TextSize: Double, CaseIterable, Identifiable {
     case small = 13, medium = 15, large = 17
 
@@ -21,7 +20,6 @@ enum TextSize: Double, CaseIterable, Identifiable {
         }
     }
 
-    /// The nearest size to a stored one, which may come from another version or an edited preference.
     init(nearest points: Double) {
         self = Self.allCases.min { abs($0.rawValue - points) < abs($1.rawValue - points) } ?? .medium
     }
@@ -43,7 +41,6 @@ final class EditorController: NSObject, Editing {
     @ObservationIgnored private var searchQuery = ""
     @ObservationIgnored private var findInset = 0.0
     private(set) var isReady = false
-    /// True once the current document is loaded and the page holds keyboard focus, so typed keys reach the text.
     @ObservationIgnored private var acceptsInput = false {
         didSet { publishInputReadiness() }
     }
@@ -69,7 +66,6 @@ final class EditorController: NSObject, Editing {
     var preferences = EditorPreferences() {
         didSet { if preferences != oldValue { applyPreferences() } }
     }
-    /// The editor's key bindings, by shortcut name; the app owns them, since Settings edits them.
     var keymap: [String: [String]] = [:] {
         didSet { applyKeymap() }
     }
@@ -246,8 +242,7 @@ final class EditorController: NSObject, Editing {
         }
     }
 
-    /// The identifier tells UI tests when typing is safe; it is invisible, and the generation lets a test tell a
-    /// new memo's readiness from the previous memo's.
+    // Invisible; the generation lets a test tell a new memo's readiness from the last memo's.
     private func publishInputReadiness() {
         webView.setAccessibilityIdentifier(acceptsInput ? "editor.ready.\(generation)" : "editor.loading")
     }
@@ -325,13 +320,11 @@ final class EditorController: NSObject, Editing {
         _ = await renderer.printDocument(in: window)
     }
 
-    /// Inserts the paths as lines at a point in the view, and takes the keyboard, as typing there would.
     func insertPaths(_ paths: [String], at point: CGPoint) {
         webView.window?.makeFirstResponder(webView)
         guardedCall("insertPaths", json(paths), String(Double(point.x)), String(Double(point.y)), String(generation))
     }
 
-    /// Inserts the images at a point in the view, or where the caret is when a paste brought them.
     func insertImages(_ references: [ImageReference], at point: CGPoint?) {
         webView.window?.makeFirstResponder(webView)
         let payload = references.map { ["reference": $0.path, "alt": $0.alt] }
@@ -609,7 +602,6 @@ final class EditorController: NSObject, Editing {
         menu.popUp(positioning: nil, at: webView.mirrored(point), in: webView)
     }
 
-    /// InkKit has already selected the link, so editing and removing act on it through `format`.
     private func showLinkMenu(href: String, openable: Bool, at point: CGPoint) {
         guard webView.window != nil else { return }
         let scope = LinkMenu.Scope(href: href, generation: generation, documentID: documentID)
@@ -736,7 +728,6 @@ final class EditorController: NSObject, Editing {
         }
     }
 
-    /// Report retrieval is independent of document snapshots, composition, and generation changes.
     func diagnosticReport() async throws -> Data {
         guard let diagnostics, diagnostics.enabled else { throw MemoEditorError.unavailable }
         let epoch = diagnostics.recordingEpoch

@@ -13,7 +13,6 @@ import Testing
     @Test func anythingElseIsNotAnImage() {
         #expect(ImageType(sniffing: Data("not an image".utf8)) == nil)
         #expect(ImageType(sniffing: Data()) == nil)
-        // A TIFF is an image, but not one the store keeps as it stands.
         #expect(ImageType(sniffing: Data([0x49, 0x49, 0x2A, 0x00])) == nil)
     }
 }

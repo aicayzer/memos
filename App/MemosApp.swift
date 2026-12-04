@@ -6,7 +6,6 @@ struct MemosApp: App {
 
     private var model: AppModel { delegate.model }
 
-    // The memo window is the delegate's panel, not a scene; the commands hang off Settings.
     var body: some Scene {
         Settings {
             SettingsView()
@@ -42,8 +41,7 @@ extension Bundle {
     }
 }
 
-/// The menu bar item's image. A view of its own, so the icon the model holds is read where a change to it
-/// is seen; the image alone, since a label with text beside it draws that text in the menu bar as well.
+// The image alone: a label with text draws that text in the menu bar too.
 private struct MenuBarLabel: View {
     let model: AppModel
 
@@ -52,8 +50,6 @@ private struct MenuBarLabel: View {
     }
 }
 
-/// What the menu bar item shows: the app's own mark, drawn as a template so the menu bar colors it, or
-/// one of the system's symbols.
 enum MenuBarIcon: String, CaseIterable, Identifiable {
     case squiggle, scribble, note, compose
 
@@ -68,7 +64,7 @@ enum MenuBarIcon: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The mark itself, held to the symbols' own size, which the app's asset would otherwise overrun.
+    // Held to the symbols' size, which the app's asset would otherwise overrun.
     @ViewBuilder var image: some View {
         if let systemImage {
             Image(systemName: systemImage)
@@ -77,7 +73,6 @@ enum MenuBarIcon: String, CaseIterable, Identifiable {
         }
     }
 
-    /// nil for the app's own mark, which is an asset rather than a symbol.
     var systemImage: String? {
         switch self {
         case .squiggle: nil

@@ -1,15 +1,8 @@
 name: CodeQL
 
-# Analyzes the workflows and the editor's TypeScript. The app's Swift is not
-# analyzed here: CodeQL reads Swift from a traced build on macOS, where the
-# runners are scarce.
-#
-# A pull request or a push to `main` that changes only documentation or agent
-# instructions starts no run. CodeQL is not a required check, so a run that
-# never starts leaves no check pending. A draft pull request is analyzed once
-# it is marked ready for review, and on every push after that. A weekly run
-# analyzes the whole tree. A run that Dependabot starts is held and analyzes
-# nothing; `ci.yml` says how to opt a pull request in.
+# Analyzes the workflows and the editor's TypeScript, not the app's Swift, which CodeQL reads only from a traced
+# macOS build. CodeQL is not required, so a run that never starts leaves no check pending. A held Dependabot run
+# analyzes nothing; ci.yml says how to opt in.
 on:
   push:
     branches: [main]
@@ -28,9 +21,7 @@ on:
     - cron: "41 4 * * 1"
 
 concurrency:
-  # A draft and a ready pull request have groups of their own, so a draft's
-  # run, queued a moment after the ready one, never cancels it. Other events
-  # get a group each, so a run on `main` is never cancelled by a later push.
+  # A draft and a ready pull request have groups of their own, so a draft's run never cancels the ready one.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.pull_request.draft && 'draft' || 'ready') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

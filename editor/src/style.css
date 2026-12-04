@@ -1,5 +1,4 @@
 :root {
-  /* The memo's text size, which the app sets; InkKit scales every metric from it through --inkkit-font-size. */
   font-size: 15px;
   color-scheme: light dark;
 }
@@ -14,16 +13,13 @@ body {
 
 /* The page scrolls inside #editor so the fade under the formatting bar stays put. */
 #editor {
-  /* Preserve the memo layout through InkKit's public theme tokens. */
   --inkkit-font-size: 1rem;
   --inkkit-line-height: 1.55;
   --inkkit-min-height: 100vh;
   --inkkit-padding-top: 24px;
   --inkkit-padding-inline: 24px;
   --inkkit-padding-bottom: 96px;
-  /* Text focus uses the caret; embedded controls keep their keyboard rings. */
   --inkkit-surface-focus-width: 0;
-  /* One Light and One Dark, as Memos has always drawn code. */
   --inkkit-code-keyword: light-dark(#a626a4, #c678dd);
   --inkkit-code-string: light-dark(#50a14f, #98c379);
   --inkkit-code-number: light-dark(#986801, #d19a66);

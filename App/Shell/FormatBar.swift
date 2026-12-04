@@ -73,7 +73,6 @@ struct FormatBar: View {
                 Toggle("Numbered List", isOn: toggle(caret.block == .orderedList) { editor.format(.orderedList) }).disabled(caret.formats["orderedList"] != true)
                 Toggle("Task List", isOn: toggle(caret.block == .taskList) { editor.format(.taskList) }).disabled(caret.formats["taskList"] != true)
             } label: {
-                // The list glyphs read smaller than the rest at the same point size.
                 Image(systemName: listSymbol).font(.system(size: chrome.iconSize + 2, weight: .medium))
             }
         }
@@ -90,14 +89,12 @@ struct FormatBar: View {
         Divider().frame(height: 12).padding(.horizontal, 4)
     }
 
-    // A menu item's check mark shows the state; choosing it runs the command either way.
     private func toggle(_ on: Bool, _ action: @escaping () -> Void) -> Binding<Bool> {
         Binding(get: { on }, set: { _ in action() })
     }
 
-    // A borderless menu draws a text label, and a template image, in the label color whatever the tint,
-    // so the glyph is drawn in the label color it should have. The drawing handler runs at draw time,
-    // so the dynamic colors follow the appearance.
+    // A borderless menu draws a template image in the label color whatever the tint, so the glyph is drawn at
+    // draw time.
     private static func headingGlyph(active: Bool, size: CGFloat) -> NSImage {
         glyph("H", NSFont.systemFont(ofSize: size + 1, weight: .semibold).withDesign(.rounded), active)
     }
@@ -106,7 +103,6 @@ struct FormatBar: View {
         glyph("I", NSFont.systemFont(ofSize: size, weight: .medium).withDesign(.serif), active)
     }
 
-    // The same few images every time the caret moves, so they are drawn once per size and state.
     @MainActor private static var glyphs: [String: NSImage] = [:]
 
     @MainActor private static func glyph(_ text: String, _ font: NSFont, _ active: Bool) -> NSImage {

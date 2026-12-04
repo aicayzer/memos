@@ -1,11 +1,9 @@
 import SwiftUI
 
-/// The deleted memos, each to be restored, or destroyed where the storage can.
 struct TrashSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let deletes: Bool
-    /// Nil until the Trash has been read.
     @State private var memos: [TrashedMemo]?
     @State private var problem: String?
     @State private var doomed: TrashedMemo?
@@ -14,7 +12,8 @@ struct TrashSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Trash").font(.headline)
-            // A container that stays: with nothing inside, a group takes no room and the sheet folds around its title.
+            // A container that stays: with nothing inside, a group takes no room and the sheet folds around its
+            // title.
             ZStack {
                 if let memos, !memos.isEmpty {
                     List(memos) { row($0) }
@@ -27,7 +26,6 @@ struct TrashSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Under a list that was read, such as a restore that failed.
             if let problem, memos != nil {
                 Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -44,7 +42,6 @@ struct TrashSheet: View {
         .padding(16)
         .frame(width: 420, height: 360)
         .tint(.primary)
-        // A memo deleted while the sheet is open joins the list.
         .task(id: model.storeGeneration) { await read() }
         .alert(Removal.permanent.question(doomed.map { Memo.abbreviated($0.memo.title, to: 40) } ?? ""),
                isPresented: Binding(get: { doomed != nil }, set: { if !$0 { doomed = nil } }), presenting: doomed) { entry in
@@ -74,7 +71,6 @@ struct TrashSheet: View {
         .disabled(working)
     }
 
-    /// Does one thing to a memo, which then leaves the list.
     private func act(on id: Memo.ID, _ change: @escaping () async throws -> Void) {
         working = true
         problem = nil

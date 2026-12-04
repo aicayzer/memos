@@ -72,7 +72,6 @@ struct InkKitBridgeTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(try await editor.webView.evaluateJavaScript(selectionCheck) as? Bool == true)
-        // Memos has no wiki-link adapter: both bracket sequences remain readable literal text.
         #expect(try await editor.webView.evaluateJavaScript("document.querySelector('.ProseMirror').textContent.includes('Unclosed [[ beside [[Valid note|Readable label]]')") as? Bool == true)
         #expect(try await editor.snapshot() == source)
         editor.load(source)

@@ -17,7 +17,6 @@ team="${APPLE_DEVELOPMENT_TEAM:?Set APPLE_DEVELOPMENT_TEAM in the workflow envir
 }
 # Project settings override xcconfig values, so update the generated project counter.
 xcrun agvtool new-version -all "$build_number"
-# Cloud manages signing; its build sequence is the single distribution counter.
 cat > Config/Cloud.xcconfig <<SETTINGS
 CODE_SIGNING_ALLOWED = YES
 CODE_SIGN_STYLE = Automatic
@@ -26,7 +25,6 @@ MEMOS_DISTRIBUTION_SIGNING_STYLE = Automatic
 MEMOS_DISTRIBUTION_PROFILE =
 SETTINGS
 
-# Install the editor toolchain in the ephemeral Cloud worker; package.json pins pnpm.
 export HOMEBREW_NO_AUTO_UPDATE=1
 command -v node >/dev/null || brew install node
 command -v pnpm >/dev/null || brew install pnpm

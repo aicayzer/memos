@@ -2,7 +2,6 @@ import CoreFoundation
 import Foundation
 import Observation
 
-/// Native and JavaScript failures share codes; technical messages never become report data.
 struct EditorIncident: Equatable, Sendable {
     static let codes: Set<String> = ["not-ready", "destroyed", "stale-document", "composition", "operation-pending", "read-only", "invalid-argument", "invalid-range", "hidden-text", "preservation", "image-unavailable", "image-unsupported", "diagram-unavailable", "file-unavailable", "clipboard-unavailable", "slash-command-failed", "internal", "script", "navigation", "unavailable", "invalid-response"]
     static let reasons: Set<String> = ["matching-budget", "source-location", "reopen-mismatch", "parse-refusal", "unexpected", "script-error", "unhandled-rejection"]
@@ -205,7 +204,7 @@ final class EditorDiagnostics {
         return nil
     }
 
-    /// The web view is a trust boundary, including fields nominally supplied by the engine.
+    // The web view is a trust boundary, including fields supplied by the engine.
     static func sanitizeReport(_ raw: [String: Any]) -> [String: Any] {
         var remaining = 2_000
         var report = sanitizeObject(raw, depth: 0, remaining: &remaining)

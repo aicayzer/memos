@@ -1,9 +1,7 @@
 import Foundation
 
-/// Folder notifications miss in-place writes by ordinary editors. A content revision also catches those,
-/// and follows the committed storage location without keeping a watch on a retired snapshot. A tick reads
-/// only file stamps unless something changed, so it can run every second. In Marfa the working copy says
-/// when anything changes, so the watcher listens to it instead until the memos leave Marfa.
+// Folder notifications miss in-place writes by ordinary editors, so a tick reads file stamps; in Marfa the
+// working copy reports changes instead.
 @MainActor
 final class LibraryWatcher {
     private var task: Task<Void, Never>?

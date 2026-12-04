@@ -1,18 +1,10 @@
 name: CI
 
-# A pull request runs the checks its diff needs. A push to main runs every lane,
-# the Release build and the whole UI suite, so a change that merged without being
-# up to date is still tested as merged. A manual run does the same.
-#
-# A draft runs the quick lane only and reports as `Draft CI`, so the required
-# `CI result` stays pending until the pull request is ready. App, UI and the
-# Release build run on hosted macOS workers, side by side, after Editor.
-#
-# A run that Dependabot starts is held: every job is skipped and the required
-# `CI result` stays expected, so nothing merges. To run it, start a run yourself:
-# `gh pr ready --undo <n> && gh pr ready <n>`, or push a commit to the branch.
-# Rerunning a held run leaves it held. Don't close and reopen the pull request,
-# because closing it makes Dependabot drop the update.
+# A draft runs the quick lane only and reports as `Draft CI`, so the required `CI result` stays pending until
+# the pull request is ready.
+# A Dependabot run is held: every job is skipped and `CI result` stays expected, so nothing merges. Start a run
+# with `gh pr ready --undo <n> && gh pr ready <n>` or a push; a rerun stays held, and closing and reopening
+# makes Dependabot drop the update.
 on:
   push:
     branches: [main]
@@ -21,10 +13,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # A draft and a ready run have groups of their own, so a draft run queued a
-  # moment after marking ready never cancels the run that gates the merge. A run
-  # on main is never cancelled once it starts; a newer push waits behind it, and
-  # may replace an older waiting run, which is safe because every push runs every lane.
+  # A draft and a ready run have groups of their own, so a draft run queued just after marking ready never
+  # cancels the run that gates the merge. A run on main is never cancelled once it starts.
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -81,11 +71,8 @@ jobs:
 
   app:
     name: App
-    # A failed Editor skips this lane, and the roll-up reports it.
     needs: [changes, editor]
-    # Drafts run only the fast lanes; marking the pull request ready runs the rest.
     if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
-    # Public pull requests run only on hosted workers.
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -115,7 +102,6 @@ jobs:
           xcodegen generate
           git diff --exit-code -- Memos.xcodeproj App/Info.plist App/Memos.entitlements
           test -z "$(git ls-files --others --exclude-standard Memos.xcodeproj App/Info.plist App/Memos.entitlements)"
-      # The editor bundle builds here once; the later step finds it up to date.
       - name: Build for testing
         run: |
           xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
@@ -141,7 +127,6 @@ jobs:
     name: UI
     needs: [changes, editor]
     if: needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
-    # The UI tests take over the screen, so they run only on a hosted worker.
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -162,8 +147,7 @@ jobs:
           XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
           echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
           "$XCODE/Contents/Developer/usr/bin/xcodebuild" -version
-      # No run includes the Storage screenshot tests, which DEVELOPMENT.md says how to run. A
-      # pull request also skips the tests that cheaper tests cover; the main run has them.
+      # A pull request skips the tests that cheaper tests cover; the main run has them.
       - name: Test application interactions
         shell: bash
         env:
@@ -189,10 +173,8 @@ jobs:
   release:
     name: Release build
     needs: [changes, editor]
-    # Only a push to main or a manual run builds Release; a pull request never does.
     if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request'
     runs-on: xcode-27
-    # Successful builds took 11 to 22 minutes.
     timeout-minutes: 40
     steps:
       - name: Require a hosted runner
@@ -218,10 +200,8 @@ jobs:
             -destination 'generic/platform=macOS' -derivedDataPath build-release \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
 
-  # The one required check, named `CI result` once the pull request is ready. A
-  # lane its scope skipped counts as a pass; a failed or cancelled lane, or a
-  # failed classifier, does not. A held Dependabot run skips it, and a skipped job
-  # keeps its name unevaluated, so it never reports as `CI result`.
+  # The one required check. A skipped lane counts as a pass; a failed or cancelled one does not. A held
+  # Dependabot run skips this job, so it never reports as `CI result`.
   result:
     name: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && 'Held CI' || (github.event.pull_request.draft && 'Draft CI' || 'CI result') }}
     needs: [changes, editor, app, ui, release]
