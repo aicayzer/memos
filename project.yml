@@ -52,11 +52,9 @@ targets:
       - path: App
         excludes:
           - "**/.DS_Store"
-          # The icon as rendered and the screenshot, for the README; the app's own icon comes from AppIcon.icon.
           - Resources/AppIcon.png
           - Resources/AppIconDEV.png
           - Resources/Screenshot.png
-          # The menu bar mark's artwork; the asset catalog carries the sizes drawn from it.
           - Resources/MenuBarIcon.png
     dependencies:
       - package: KeyboardShortcuts
@@ -75,8 +73,6 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHighResolutionCapable: true
-        # memos://memo/<id> shows a memo.
-        # The bundle identifier as a scheme receives Marfa's sign-in approval.
         CFBundleURLTypes:
           - CFBundleURLName: $(MEMOS_APP_IDENTIFIER)
             CFBundleURLSchemes: [$(MEMOS_URL_SCHEME)]
@@ -89,7 +85,6 @@ targets:
         com.apple.security.print: true
         # WebKit's helper processes refuse to launch in a sandbox without it; the page itself loads nothing remote.
         com.apple.security.network.client: true
-        # Save As writes wherever the save panel points.
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.files.bookmarks.app-scope: true
     settings:
@@ -98,7 +93,6 @@ targets:
         PRODUCT_MODULE_NAME: Memos
         PRODUCT_BUNDLE_IDENTIFIER: $(MEMOS_APP_IDENTIFIER)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # The app's accent, which the system uses for its own controls too unless the user chose one.
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
       configs:
         Debug:
@@ -174,7 +168,6 @@ schemes:
       config: Debug
     test:
       config: Debug
-      # Unit leaves out the suites that open windows, which gate themselves on MEMOS_WINDOW_TESTS; Full sets it.
       testPlans:
         - path: TestPlans/Unit.xctestplan
           defaultPlan: true

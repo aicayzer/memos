@@ -1,7 +1,6 @@
 import AppIntents
 import Foundation
 
-/// A memo as Shortcuts and Spotlight pass it around.
 struct MemoEntity: AppEntity {
     let id: UUID
 
@@ -21,7 +20,6 @@ struct MemoEntity: AppEntity {
         DisplayRepresentation(title: "\(title)", subtitle: "\(snippet)")
     }
 
-    /// What the memo says under its title, cut to a line's worth.
     private static func snippet(of memo: Memo) -> String {
         let title = memo.title
         let body = memo.markdown
@@ -48,8 +46,6 @@ struct MemoQuery: EntityStringQuery {
     }
 }
 
-/// The intents work through `LibraryStore.shared`, the store the app uses, so an intent works whether or
-/// not the window is open, and the app picks the change up.
 enum MemoIntents {
     static func memo(_ entity: MemoEntity, in store: LibraryStore) async throws -> Memo {
         guard let memo = try await store.get(entity.id) else { throw MemoStoreError.missing(entity.id) }

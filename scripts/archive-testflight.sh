@@ -27,11 +27,9 @@ output="build/TestFlight-$build_number"
   exit 1
 }
 mkdir -p "$output"
-# Selects and unlocks the dedicated signing keychain (MEMOS_SIGNING_KEYCHAIN) through the rendered configuration.
 scripts/render-local-signing.sh --distribution
 unset MEMOS_KEYCHAIN_PASSWORD
 
-# Provisioning authenticates with the App Store Connect API key, never the Xcode account.
 auth_flags=()
 if [[ -n "${ASC_KEY_ID:-}" ]]; then
   [[ -n "${ASC_ISSUER_ID:-}" && -n "${ASC_PRIVATE_KEY:-}" ]] || {
@@ -48,8 +46,7 @@ xcodegen generate > "$output/generation.log" 2>&1 || {
   exit 1
 }
 
-# Keep operational files private, but installed app resources must be readable by every user.
-# The parent opens each log with its private umask before starting the build subshell.
+# Installed app resources must be readable by every user; operational files stay private.
 if ! (
   umask 022
   # Package resource bundles need the team and certificate too; only the app target receives a profile.

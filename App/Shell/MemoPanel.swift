@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The memo window is a panel that takes the keyboard without activating the app, as a launcher's
-/// does: the app in front stays in front, its name stays in the menu bar, and typing lands here.
+// Takes the keyboard without activating the app, as a launcher does: the app in front stays in front.
 final class MemoPanel: NSPanel {
     private let pendingOverlayInput = PendingInputResponder()
     init<Content: View>(content: Content, restoresFrame: Bool = true) {
@@ -16,7 +15,6 @@ final class MemoPanel: NSPanel {
         // A panel hides with its app by default; this one is the app.
         hidesOnDeactivate = false
         let hosting = NSHostingView(rootView: content)
-        // The content's minimum becomes the window's, so it follows the side pane.
         hosting.sizingOptions = [.minSize]
         contentView = hosting
         if restoresFrame {
@@ -27,9 +25,7 @@ final class MemoPanel: NSPanel {
         }
     }
 
-    /// The app's shortcuts, matched here before the content, since the web view claims every Command chord
-    /// and turns some into editing commands that never come back: ⌘. and ⌘⌫ among them. The menu is offered
-    /// the event first, so a key it answers never reaches this.
+    // The web view claims every Command chord and swallows some (⌘. and ⌘⌫), so the app's shortcuts match here first.
     var keys: () -> [(key: KeyCombo, shortcut: Shortcut)] = { [] }
     var perform: (Shortcut) -> Void = { _ in }
     var onRequestClose: () async -> Bool = { true }

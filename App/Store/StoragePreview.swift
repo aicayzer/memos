@@ -2,8 +2,6 @@
 import AppKit
 import Foundation
 
-/// A state of the Storage tab drawn from fixed values, chosen with `MEMOS_STORAGE_PREVIEW`, so every state can be
-/// looked at in a real window without a Marfa to reach. Debug builds only.
 struct StoragePreview {
     enum Dialog {
         case none
@@ -18,7 +16,7 @@ struct StoragePreview {
 
     static let variable = "MEMOS_STORAGE_PREVIEW"
 
-    /// Forces light or dark, because a launch argument cannot ask for light on a Mac that is set to dark.
+    // A launch argument cannot ask for light on a Mac set to dark.
     static let appearance: NSAppearance.Name? = switch ProcessInfo.processInfo.environment["MEMOS_STORAGE_PREVIEW_APPEARANCE"] {
     case "dark": .darkAqua
     case "light": .aqua

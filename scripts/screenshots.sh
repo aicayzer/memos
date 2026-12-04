@@ -1,9 +1,6 @@
 #!/bin/zsh
-# Opens the app on a sample store, so a screenshot shows made-up memos rather than anyone's own. The
-# sample sits in a folder of its own inside the app's container, which is the one place the sandbox lets
-# it read; a store's images sit beside it, so two stores must not share a folder. It is written afresh
-# each time, with dates relative to now so the side pane's sections all show, and removed once the app
-# quits. The next ordinary launch reads the real store again.
+# Opens the app on a sample store of made-up memos, in a folder of its own inside the app's container, the one
+# place the sandbox lets it read. Two stores must not share a folder, since images sit beside the store.
 #
 #   scripts/screenshots.sh [path/to/Memos.app]
 set -euo pipefail

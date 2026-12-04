@@ -9,12 +9,38 @@ This file governs every session in this repository. Commands, test plans and CI 
 - American English in code, comments, commits and repository files.
 - Scoped Conventional Commits, such as `feat(app):`, `fix(editor):` or `chore(ci):`. Present tense, lowercase, short.
 - Work on a feature branch and open a pull request. Never push to `main`. Merge only when CI is green, as a squash merge, and delete the branch.
-- A comment survives only if it carries a reason the code cannot show.
 - No absolute paths, machine names, account names, credentials, personal tooling or private notes in any file here. This repository is public.
 - No legacy: no compatibility shims, deprecation aliases or historical schema migrations. Explicit conversion between the supported storage modes is a product feature. Removed means gone.
 - Releases are patch releases, features included. Propose a minor bump and agree it first, only for something that demands it: a change to the store format or to how the app is installed.
 - `project.yml` is the only place for the product name, display name and bundle identifier.
 - Keep the README short and user-facing. Development procedures belong in DEVELOPMENT.md or RELEASING.md.
+
+## Comments
+
+The code is the source of truth. Code that reads well matters more than explanation around it. A comment says only what the code cannot, and when in doubt, it goes.
+
+A comment stays for these three reasons only, each in as few lines as it needs:
+
+1. **A constraint from outside:** behavior of an Apple framework, Xcode, Xcode Cloud, XcodeGen, GitHub Actions, the Marfa Swift package or InkKit that we cannot change. Check the claim for the version in use before you write it (the SDK's `.swiftinterface`, current docs, the package source or a quick test), and name the version or link the source. A claim that cannot be settled cheaply is not written, unless it guards working code. Then one line says what not to replace that code with, and the claim goes to an issue.
+2. **A trap the code cannot carry:** an ordering, a lock, a retry, a wait or a workaround that a competent agent reading only the code would "fix" and break. Try a name, a type, an assertion or a test first. In tests, this includes why a wait, an isolation, a sentinel or a fixture shape is needed, and the witness of a test that asserts absence.
+3. **A comment a tool requires,** such as a lint suppression with its reason, or a short `// MARK:` that Xcode uses for navigation.
+
+Memos is an app with no public API, so no item gets a doc comment (`///`). A comment that stays is a plain `//` line.
+
+Everything else has a better home, and one fact lives in one place:
+
+| What | Where |
+| --- | --- |
+| What the code does | The code: names, types and structure |
+| What must stay true | A type, an assertion or a test |
+| What Marfa promises | The contract, in withmarfa/marfa's `conformance/spec/` |
+| Why it was built, and what is left to do | The issue |
+| How a change was made, and a reviewer's question answered | The pull request and its commits |
+| A convention or trap across the repository | This file |
+
+So never: narration or restating, history ("previously", "used to be"), our issue or pull request numbers, people, `TODO` or `FIXME` (file an issue), a paragraph where one line does, or text this file already holds, such as the store rules under Store.
+
+`scripts/check-comments.sh`, run by the `Changes` job in `ci.yml`, fails a change whose added whole-line comments are a `///` line, carry one of our issue or pull request numbers, `TODO` or `FIXME`, "previously" or "used to be". It reads Swift, TypeScript, JavaScript, shell, Python and YAML files, and skips Markdown, agent files, generated sources, the lock file and the editor build. `scripts/check-comments.test.sh` pins the rules. A pattern cannot catch everything this section bans, so review holds the rest.
 
 ## Layout
 
@@ -69,3 +95,12 @@ This file governs every session in this repository. Commands, test plans and CI 
 ## Shared editor integration
 
 InkKit owns Markdown preservation, editable tables, clipboard conversion and optional managed images. Keep native storage and document lifecycle in this app. Await a fresh, scoped snapshot before any action that depends on current text; a script failure must retain the document and the clipboard. Consumer tests check the package facade, and engine regression tests belong in the InkKit repository.
+
+## Code Review Rules
+
+Report only a real problem: one that breaks the issue's acceptance criteria, a rule written in this file (quote it) or correctness, and say how it fails: the input, state or step, and what goes wrong. If you cannot say how it fails, it is not a finding. Leave formatting, lint and anything CI catches to CI, and skip any convention that is not written down. Check the whole tree, not only the diff, and name each finding by the check it breaks.
+
+- **Done.** What the pull request claims is true, the change was run for real in the conditions it will meet and not only compiled, and new behavior has a test that was seen failing first. A test that asserts absence has a witness: the same path with the condition removed produces the thing.
+- **True.** A comment, doc, instruction file or contract statement the change touches or leaves untrue is a finding, fixed in the same change. A claim of completeness ("all callers updated") is checked by searching, not accepted.
+- **Comments.** A comment that Comments bans is a finding, and so is an explanation added to answer a review: the answer belongs in the pull request. So is a cut comment that guarded a trap or an outside constraint.
+- **Keep what people made.** A refused, failed or uncertain write is kept where the person can get it back, never dropped or rolled over newer work.

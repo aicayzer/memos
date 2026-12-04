@@ -1,7 +1,5 @@
 import AppKit
 
-/// The system window buttons and window shape: close stays live and red, minimize and zoom are
-/// disabled, and all three hide while the window is not key.
 @MainActor
 final class WindowChrome: NSObject {
     private weak var window: NSWindow?

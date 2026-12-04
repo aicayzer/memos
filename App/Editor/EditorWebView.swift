@@ -1,8 +1,7 @@
 import AppKit
 import WebKit
 
-/// The web view takes file drops itself: the page never sees a dropped file's path, and a file
-/// dropped on a memo should read as its path.
+// The page never sees a dropped file's path, so the web view takes file drops itself.
 final class EditorWebView: WKWebView {
     var onPaste: () -> Bool = { false }
     var onInputActivity: () -> Void = {}
@@ -61,7 +60,7 @@ final class EditorWebView: WKWebView {
         return true
     }
 
-    /// The page measures from the top; the web view happens to as well, which nothing documents.
+    // The page measures from the top.
     func mirrored(_ point: CGPoint) -> CGPoint {
         isFlipped ? point : CGPoint(x: point.x, y: bounds.height - point.y)
     }

@@ -23,7 +23,6 @@ import Testing
         #expect(KeyCombo(event: event("\u{F708}")) == KeyCombo("F5", []))
         #expect(KeyCombo(event: event("\u{1B}", keyCode: 53)) == KeyCombo("Escape", []))
         #expect(KeyCombo(event: event(" ", keyCode: 49)) == KeyCombo("Space", []))
-        // A caps-lock or function flag is not part of a shortcut.
         #expect(KeyCombo(event: event("n", flags: [.command, .capsLock, .function])) == KeyCombo("n", [.command]))
         #expect(KeyCombo(event: event("\u{F710}", flags: [.command])) == KeyCombo("F13", [.command]))
         // A special key the web has no name for, such as Insert, is not a shortcut at all.
@@ -71,8 +70,8 @@ import Testing
         #expect(KeyCombo("Unknown", [.command]).menuItem(in: menu) == nil)
     }
 
-    /// The test host is the app, whose menu SwiftUI built: every first key must be found there, the special
-    /// keys and the shifted ones included, or a global hotkey could take one of the app's own keys.
+    // The test host is the app, whose menu SwiftUI built: every first key must be found there, or a global hotkey
+    // could take one of the app's own keys.
     @Test @MainActor func theAppsOwnMenuIsFoundForEveryFirstKey() throws {
         let menu = try #require(NSApp.mainMenu)
         for shortcut in Shortcut.app {
@@ -126,7 +125,6 @@ import Testing
         #expect(settings.isDefault)
         #expect(settings.keys(for: .newMemo) == [KeyCombo("n", [.command])])
         #expect(settings.label(.sidePane) == "⌥⌘←")
-        // Every key the window matches, the first of each shortcut included.
         #expect(settings.windowKeys.contains { $0.key == KeyCombo("n", [.command]) && $0.shortcut == .newMemo })
         #expect(settings.windowKeys.contains { $0.key == KeyCombo("Backspace", [.command]) && $0.shortcut == .delete })
         #expect(settings.windowKeys.contains { $0.key == KeyCombo(".", [.command]) && $0.shortcut == .sidePane })
@@ -140,7 +138,6 @@ import Testing
         #expect(settings.windowKeys.contains { $0.key == KeyCombo("F2", []) && $0.shortcut == .newMemo })
         let reopened = ShortcutSettings(defaults: defaults)
         #expect(reopened.keys(for: .newMemo) == [KeyCombo("m", [.command]), KeyCombo("F2", [])])
-        // Setting the defaults back is the same as never having changed them.
         reopened.setKeys(Shortcut.newMemo.defaultKeys, for: .newMemo)
         #expect(reopened.isDefault)
     }
@@ -226,7 +223,6 @@ import Testing
         settings.setKeys([], for: .sidePane)
         settings.record(KeyCombo("F4", []), in: second)
         #expect(settings.keys(for: .sidePane) == [KeyCombo("F4", [])])
-        // The empty box of a shortcut without keys.
         settings.setKeys([], for: .duplicate)
         settings.record(KeyCombo("m", [.command]), in: settings.rows(for: [.duplicate])[0])
         #expect(settings.keys(for: .duplicate) == [KeyCombo("m", [.command])])
@@ -256,7 +252,6 @@ import Testing
         #expect(KeyCombo(hotkey: hotkey(.space, [.option])) == KeyCombo("Space", [.option]))
     }
 
-    /// A global hotkey's default can't come back while one of the app's shortcuts is on it, or it would take the key.
     @Test func aGlobalDefaultThatOneOfTheAppsShortcutsHoldsIsNotFree() {
         let (settings, _) = settings()
         let initial = hotkey(.b, [.control, .option, .command])
@@ -277,7 +272,6 @@ import Testing
         #expect(ShortcutClash.holder(of: initial, others: [], app: settings, menu: menu) == "the menu item “Save”")
     }
 
-    /// The menu keeps showing a key the app's shortcut gave up until it next opens.
     @Test func aMenuItemStillShowingAKeyItsShortcutGaveUpHoldsNothing() {
         let (settings, _) = settings()
         let menu = NSMenu()
@@ -287,7 +281,6 @@ import Testing
         #expect(ShortcutClash.holder(of: hotkey(.b, [.control, .option, .command]), others: [], app: settings, menu: menu) == nil)
     }
 
-    /// The arrow in an empty pill: New Memo is cleared, then ⌘N is recorded as a global hotkey.
     @Test func aClearedShortcutIsNotRestoredOntoAGlobalHotkey() {
         let (settings, _) = settings()
         settings.setKeys([], for: .newMemo)
@@ -299,7 +292,6 @@ import Testing
         #expect(settings.keys(for: .newMemo) == [KeyCombo("n", [.command])])
     }
 
-    /// Reset to Default on a changed shortcut: any one of its defaults being a hotkey leaves it as it is.
     @Test func resetToDefaultLeavesAShortcutWhoseDefaultIsAGlobalHotkey() {
         let (settings, _) = settings()
         settings.setKeys([KeyCombo("F2", [])], for: .sidePane)

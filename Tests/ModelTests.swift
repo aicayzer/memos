@@ -18,7 +18,6 @@ import Testing
         return (model, store, editor)
     }
 
-    /// A store that refuses to answer until it is back.
     private actor AwayStore: MemoStore {
         private var away: Bool
         private let memos: ChangeableStore
@@ -137,8 +136,8 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: model.recoveryFolder.path))
     }
 
-    /// 12:00 UTC on 1 December 2026 is already 2 December on Kiritimati (UTC+14), a zone no machine running these
-    /// tests is likely to be in, so a stamp in UTC or in the machine's zone fails here.
+    // 12:00 UTC on 1 December 2026 is already 2 December on Kiritimati (UTC+14), so a stamp in UTC or the
+    // machine's zone fails here.
     @Test func theSavedFileIsNamedWithTheTimeInTheZoneItIsGivenNotUTC() throws {
         let noon = try #require(ISO8601DateFormatter().date(from: "2026-12-01T12:00:00Z"))
         let kiritimati = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
@@ -157,8 +156,8 @@ import Testing
         #expect(stamp >= before && stamp <= after)
     }
 
-    /// A library in Marfa whose copy stops answering after the window opened on a memo, as a copy does while it fills
-    /// again or after Marfa refuses its key. Text is then typed over the memo, and the store can't take it.
+    // A Marfa library whose copy stops answering after the window opened on a memo, as while it fills again or after
+    // Marfa refuses its key; text is then typed over the memo and the store can't take it.
     private func marfaModel(typing text: String) async throws -> (AppModel, LibraryStore, FakeEditor, URL) {
         let root = try temporaryFolder()
         let noteType = try await MarfaFixture.noteType()

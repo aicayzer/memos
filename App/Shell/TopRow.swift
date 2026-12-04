@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The title bar's content: a centered title and, while the window is key, the three actions.
 struct TopRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.chrome) private var chrome
@@ -13,7 +12,6 @@ struct TopRow: View {
                 if model.current?.favorite == true {
                     Image(systemName: "star.fill")
                         .font(.system(size: 10))
-                        // The accent in the chrome goes gray with the rest while the window is not key.
                         .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                         .animation(.easeOut(duration: 0.15), value: active)
                         .accessibilityLabel("Favorite")

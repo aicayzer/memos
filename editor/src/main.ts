@@ -110,7 +110,7 @@ const images: ImageAdapter = {
   },
 }
 function writeClipboard(output: ClipboardOutput): Promise<void> {
-  // InkKit describes degraded output in the output itself and no longer reports it as an error.
+  // InkKit describes degraded output in the output itself, not as an error.
   if (output.images.some((slot) => slot.error))
     post({
       type: 'editorWarning',
@@ -158,7 +158,6 @@ function writeClipboard(output: ClipboardOutput): Promise<void> {
     })
   })
 }
-/** The typing and display settings Memos offers. Everything else keeps InkKit's default. */
 type Preferences = {
   pairBrackets: boolean
   continueLists: boolean

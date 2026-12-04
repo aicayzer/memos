@@ -38,7 +38,6 @@ enum Block: Equatable, Sendable {
 struct CaretState: Equatable, Sendable {
     var marks: Set<Mark> = []
     var block: Block = .paragraph
-    /// Inside a quote at any depth; `block` is what sits inside it.
     var quoted = false
     var sourceMode = false
     var commands: [String: Bool] = [:]

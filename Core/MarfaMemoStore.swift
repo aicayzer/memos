@@ -970,7 +970,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         try await copy.queue.all().filter { !beingLetGo($0) }
     }
 
-    // A restore can make a previously hidden edit depend on a new create. Reconsider it with that create.
+    // A restore can make an edit that was hidden depend on a new create. Reconsider it with that create.
     private func beingLetGo(_ write: QueuedWrite) -> Bool {
         !Self.heldForAnotherInstance(write) && lettingGo[write.id] == write.dependsOn
     }

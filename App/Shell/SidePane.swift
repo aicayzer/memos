@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The memo list beside the editor: a search field, then the memos in sections by recency.
 struct SidePane: View {
     @Environment(AppModel.self) private var model
     @Environment(\.chrome) private var chrome
@@ -25,7 +24,6 @@ struct SidePane: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 12)
-                    // Goes with the actions while the window is not key, as the top row's do.
                     .opacity(active ? 1 : 0)
                     .allowsHitTesting(active)
                     .animation(.easeOut(duration: 0.15), value: active)
@@ -87,8 +85,8 @@ struct SidePane: View {
                 .padding(.bottom, 8)
             }
         }
-        // The store changes on save, on favoriting and from outside, so those and the query drive the list, and
-        // the day, since the sections follow it; the title of the memo being edited comes from the model until then.
+        // The store changes on save, favoriting and from outside; the memo being edited comes from the model
+        // until then.
         .task(id: RefreshKey(query: query, memo: model.current, day: day, store: model.storeGeneration)) {
             let listed = await model.memos(matching: query)
             guard !Task.isCancelled else { return }

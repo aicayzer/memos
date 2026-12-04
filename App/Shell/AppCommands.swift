@@ -46,7 +46,6 @@ struct AppCommands: Commands {
             Divider()
             item(.find)
         }
-        // The editor handles its own keys first; these items are the same actions by mouse, and where the keys show.
         CommandMenu("Format") {
             item(.heading1)
             item(.heading2)
@@ -135,7 +134,6 @@ struct AppCommands: Commands {
         }
     }
 
-    /// A menu item carries the shortcut's first key; the window matches the others.
     private func item(_ shortcut: Shortcut, title: String? = nil) -> some View {
         Button(title ?? shortcut.title) { model.perform(shortcut) }
             .keyboardShortcut(model.shortcuts.keyboardShortcut(shortcut))

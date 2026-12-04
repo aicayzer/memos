@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 @testable import Memos
 
-/// A fresh folder in the temporary directory; pair it with `discard` so a run leaves nothing behind.
 func temporaryFolder() throws -> URL {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -13,7 +12,6 @@ func discard(_ url: URL) {
     try? FileManager.default.removeItem(at: url)
 }
 
-/// The editor without a window: what the app put on screen, and what the reader typed back.
 @MainActor
 final class FakeEditor: Editing {
     var diagnostics: EditorDiagnostics?
@@ -53,7 +51,6 @@ final class FakeEditor: Editing {
     private(set) var generation = 0
     private(set) var inserted: [ImageReference] = []
 
-    /// An edit in the window, reported as the editor reports one.
     func typeWithoutReporting(_ markdown: String) { text = markdown }
 
     func type(_ markdown: String) {
@@ -120,7 +117,6 @@ final class FakeEditor: Editing {
     func pasteAsPlainText(_ value: String) { type(text + value) }
 }
 
-/// Images in memory, so a test needs no folder.
 actor FakeImageStore: ImageStore {
     private(set) var held: [String: Data] = [:]
 

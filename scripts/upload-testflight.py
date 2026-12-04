@@ -49,7 +49,6 @@ def main() -> None:
         with tempfile.TemporaryDirectory(prefix="asc-key-", dir=private_root) as temporary:
             key_path = Path(temporary) / f"AuthKey_{key_id}.p8"
             key_path.write_text(private_key + "\n", encoding="utf-8")
-            # The upload tool only needs the selected key file and identifiers, not injected secrets.
             secret_prefixes = ("MEMOS_", "ASC_", "APPLE_", "INFISICAL_")
             environment = {
                 name: value for name, value in os.environ.items()

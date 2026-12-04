@@ -1,6 +1,5 @@
 import Foundation
 
-/// How far a move into Marfa has got.
 struct MarfaMoveProgress: Equatable, Sendable {
     var done: Int
     var total: Int
@@ -9,13 +8,10 @@ struct MarfaMoveProgress: Equatable, Sendable {
     var fraction: Double { total == 0 ? 0 : min(1, Double(done) / Double(total)) }
 }
 
-/// What the Storage tab says for the store's state. Decided here, apart from any view, so each state's words can
-/// be tested without a window.
 struct StorageContent: Equatable {
     enum Light: Equatable { case green, orange }
 
     struct Account: Equatable {
-        /// The name the person gave themselves in Marfa, when Marfa has told it.
         var name: String?
         var address: String
     }
@@ -23,36 +19,29 @@ struct StorageContent: Equatable {
     struct Status: Equatable {
         var text: String
         var light: Light?
-        /// The sign-in Marfa refused, which only signing in again mends.
         var needsSignIn = false
     }
 
     struct Place: Equatable {
         var tier: MarfaPlace.Tier
         var saveAs = "Note"
-        /// The tags new memos get, as typed in Settings: separated by commas, empty for none.
         var tags: String
         var footer: String
     }
 
     var choice: StorageStatus.Mode
-    /// The folder's name, while the memos are Markdown files.
     var folder: String?
     var account: Account?
     var status: Status?
     var storageFooter: String
-    /// One quiet line for each reason a change can't be sent.
     var heldLines: [String]
     var restoringLine: String?
     var problem: String?
     var place: Place?
     var moving: MarfaMoveProgress?
     var recoveryAvailable: Bool
-    /// Whether the app has a Trash to show. Markdown files go to the Mac's own.
     var showsTrash: Bool
-    /// Whether a memo in that Trash can be destroyed from here, and goes by itself after a while.
     var trashDeletes: Bool
-    /// The picker is held while the storage is unknown or being changed.
     var choosable: Bool
 
     var recoveryFooter: String { recoveryAvailable ? "A copy of your memos from before the last change." : "Available after you change storage." }
@@ -66,7 +55,6 @@ struct StorageContent: Equatable {
         showsTrash = storage != nil && mode != .markdown && move == nil
         trashDeletes = mode == .inside
         folder = storage?.markdown == true ? storage?.location.lastPathComponent : nil
-        // A library moved out of Marfa keeps the sign-in until it is signed out, so the account stays reachable.
         let place = storage?.marfa ?? storage?.retiredMarfa
         account = place.map { Account(name: ownerName, address: MarfaAccount.displayAddress($0.server)) }
         let showsStatus = mode == .marfa && move == nil
@@ -119,7 +107,6 @@ struct StorageContent: Equatable {
         return status
     }
 
-    /// What happens to the memos shown while the copy is filled again for the place, when the status doesn't say it.
     private static func restoringLine(of marfa: MarfaStatus) -> String? {
         guard let tier = marfa.restoring?.rawValue else { return nil }
         switch marfa.connection {
@@ -133,7 +120,6 @@ struct StorageContent: Equatable {
     }
 }
 
-/// The alert before moving the memos into Marfa.
 struct MovePrompt: Equatable {
     var memos: Int
 
@@ -150,19 +136,14 @@ struct MovePrompt: Equatable {
     }
 }
 
-/// The alert before signing out of Marfa, and what each button does.
 struct SignOutPrompt: Equatable {
-    /// How many memos are in Marfa's copy on this Mac, which Copy and Sign Out keeps.
     var memos: Int
-    /// How many changes have not reached Marfa.
     var unsent: Int
-    /// Whether the memos still need copying out of Marfa. False when an earlier move out already did.
     var copies: Bool
 
     var title: String { "Sign out of Marfa?" }
     var copyTitle: String? { copies ? "Copy and Sign Out" : nil }
     var leaveTitle: String { copies ? "Sign Out Without Copying" : "Sign Out" }
-    /// Deleting the changes can't be undone.
     var leaveIsDestructive: Bool { unsent > 0 }
 
     var message: String {
