@@ -12,6 +12,13 @@ test('prose, agent environment settings and ignore rules need no build', () => {
   assert.equal(needsBuild(['AGENTS.md', '.codex/environments/environment.toml']), false)
 })
 
+test('the comment check runs in Changes and needs no build', () => {
+  assert.equal(
+    needsBuild(['scripts/check-comments.sh', 'scripts/check-comments.test.sh']),
+    false,
+  )
+})
+
 test('any source, workflow or script change keeps the lanes', () => {
   assert.equal(needsBuild(['README.md', 'App/MainView.swift']), true)
   assert.equal(needsBuild(['.github/workflows/ci.yml']), true)

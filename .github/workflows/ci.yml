@@ -35,6 +35,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: node --test scripts/ci-scope.test.mjs
+      - run: bash scripts/check-comments.test.sh
+      - run: bash scripts/check-comments.sh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
       - id: scope
         run: node scripts/ci-scope.mjs
         env:

@@ -7,6 +7,7 @@ export function needsBuild(paths) {
   const inert = (path) =>
     /^(README|AGENTS|CLAUDE|DEVELOPMENT|RELEASING)\.md$/.test(path) ||
     path === '.gitignore' ||
+    /^scripts\/check-comments(\.test)?\.sh$/.test(path) ||
     path.startsWith('.codex/')
   return paths.length === 0 || paths.some((path) => !inert(path))
 }
