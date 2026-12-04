@@ -276,9 +276,8 @@ final class AppModel {
         menuBarItem = defaults.bool(forKey: Self.menuBarItemKey)
         showInDock = defaults.object(forKey: Self.showInDockKey) as? Bool ?? true
         windowOpacity = defaults.object(forKey: Self.windowOpacityKey) as? Double ?? Self.defaultWindowOpacity
-        let storedTint = defaults.string(forKey: Self.windowTintKey).flatMap(NSColor.init(hexString:))
-        windowTint = storedTint
-        advancedAppearance = defaults.object(forKey: Self.advancedAppearanceKey) as? Bool ?? (storedTint != nil)
+        windowTint = defaults.string(forKey: Self.windowTintKey).flatMap(NSColor.init(hexString:))
+        advancedAppearance = defaults.bool(forKey: Self.advancedAppearanceKey)
         windowBlur = defaults.object(forKey: Self.windowBlurKey) as? Bool ?? true
         accent = Accent(stored: defaults.string(forKey: Self.accentKey))
         standardControls = defaults.bool(forKey: Self.standardControlsKey)

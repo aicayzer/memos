@@ -26,10 +26,16 @@ import Testing
         #expect(model.appearanceIsDefault)
     }
 
-    @Test func aTintStoredBeforeTheSwitchTurnsAdvancedOn() {
+    @Test func aStoredTintAloneLeavesAdvancedOff() {
         let (model, _) = model(["windowTint": "#FCB827"])
+        #expect(!model.advancedAppearance)
+        #expect(model.backdropTint == nil)
+    }
+
+    @Test func aStoredSwitchTurnsAdvancedOn() {
+        let (model, _) = model(["advancedAppearance": true])
         #expect(model.advancedAppearance)
-        #expect(model.backdropTint?.hexString == "#FCB827")
+        #expect(model.backdropTint == nil)
     }
 
     @Test func anExplicitSwitchBeatsAStoredTint() {
