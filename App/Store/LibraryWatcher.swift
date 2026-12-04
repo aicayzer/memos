@@ -1,7 +1,7 @@
 import Foundation
 
-// Folder notifications miss in-place writes by ordinary editors, so a tick reads file stamps; in Marfa the
-// working copy reports changes instead.
+// A directory watch misses an editor's in-place rewrite (kqueue reports only added, removed or renamed entries),
+// so a tick reads file stamps; in Marfa the working copy reports changes instead.
 @MainActor
 final class LibraryWatcher {
     private var task: Task<Void, Never>?

@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     nonisolated static let isTestHost = ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("XCTest") }
 
+    // One fixed folder, cleared at launch and at exit: a host the test runner kills cannot pile up files.
     nonisolated static let testHostFolder = FileManager.default.temporaryDirectory.appending(path: "memos-test-host")
 
     override init() {
@@ -31,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             : AppModel(store: store, images: store)
         super.init()
         #if DEBUG
+        // Storage previews draw fixed values and must not watch or index a memo library.
         if StoragePreview.current != nil { return }
         #endif
         if Self.isTestHost { KeyboardShortcuts.isEnabled = false }

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 
+// Takes the keyboard without activating the app, as a launcher does: the app in front stays in front.
 final class MemoPanel: NSPanel {
     private let pendingOverlayInput = PendingInputResponder()
     init<Content: View>(content: Content, restoresFrame: Bool = true) {

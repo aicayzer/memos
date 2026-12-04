@@ -6,6 +6,7 @@ struct MemosApp: App {
 
     private var model: AppModel { delegate.model }
 
+    // The memo window is the delegate's panel, not a scene; the commands hang off Settings.
     var body: some Scene {
         Settings {
             SettingsView()

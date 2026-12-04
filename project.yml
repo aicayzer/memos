@@ -109,6 +109,7 @@ targets:
           export PATH="$HOME/Library/pnpm:/opt/homebrew/bin:/usr/local/bin:$PATH"
           export CI=true
           cd "$SRCROOT/editor"
+          # One build serves every xcodebuild call: rebuild only when an input is newer than the bundle.
           if [[ ! -f dist/index.html ]] || [[ -n "$(find . \( -name node_modules -o -name dist \) -prune -o -type f -newer dist/index.html -print -quit)" ]]; then
             pnpm install --frozen-lockfile --silent
             pnpm build --logLevel warn

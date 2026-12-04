@@ -337,11 +337,12 @@ final class AppModel {
         presentError(MemoClipboardError.unavailable("Couldn’t copy the diagnostic report. Try again."))
     }
 
-    // Cleared at launch: the system does not purge a sandboxed app's temporary items.
+    // Cleared at launch, when no earlier transfer can still be reading it.
     private static let shareFolder = FileManager.default.temporaryDirectory.appending(path: "Share")
 
     func didConvertStorage() { storeGeneration += 1 }
 
+    // Runs before anything reads the new store, which no longer knows the old IDs.
     func followMovedIDs(_ moved: [Memo.ID: Memo.ID]) async {
         guard !moved.isEmpty else { return }
         history.remap(moved)
@@ -734,9 +735,11 @@ final class AppModel {
         // Shrinking the frame can compress the departing split view before it
         // disappears. That layout is not a divider adjustment.
         sidePaneWidth = rememberedWidth
+        // Closing takes the search field with it; typing should land in the memo again.
         if !sidePane { editor.focus() }
     }
 
+    // The pane takes its room on the left, so the memo stays where it is; at a screen edge the rest goes on the right.
     private func resizeWindow(forPane open: Bool) {
         guard let window else { return }
         let delta = open ? (sidePaneWidth + 1) : -(sidePaneWidth + 1)
@@ -803,6 +806,7 @@ final class AppModel {
             ? nil : "Could not update Dock visibility. Try changing the setting again."
     }
 
+    // Key without activating: the app in front keeps the menu bar, this panel takes the keyboard.
     func showWindow() {
         guard let window else { return }
         editor.releaseFocus()
@@ -811,6 +815,7 @@ final class AppModel {
         window.makeKeyAndOrderFront(nil)
     }
 
+    // Hiding the app hands focus back to the previous app; hiding only the panel would not.
     func toggleWindow() {
         if let window, window.isKeyWindow, window.isVisible {
             Task {
@@ -822,6 +827,7 @@ final class AppModel {
         }
     }
 
+    // A visible panel under another app's focus needs the keyboard back too, so key is checked, not visibility.
     private func showWindowIfHidden() {
         if window?.isKeyWindow != true { showWindow() }
     }
@@ -870,6 +876,7 @@ final class AppModel {
                     self.current?.markdown = live
                 }
             } catch MemoEditorError.notReady where quietly {
+                // A memo still loading holds nothing typed.
                 return .failed
             } catch {
                 report(error)

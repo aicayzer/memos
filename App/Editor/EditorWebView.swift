@@ -60,7 +60,7 @@ final class EditorWebView: WKWebView {
         return true
     }
 
-    // The page measures from the top; the web view happens to as well, which nothing documents.
+    // The page measures from the top.
     func mirrored(_ point: CGPoint) -> CGPoint {
         isFlipped ? point : CGPoint(x: point.x, y: bounds.height - point.y)
     }

@@ -10,6 +10,7 @@ struct SidePane: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // The window buttons sit in this strip, so it drags and double-clicks as the top row does.
             Color.clear
                 .contentShape(.rect)
                 .gesture(WindowDragGesture())

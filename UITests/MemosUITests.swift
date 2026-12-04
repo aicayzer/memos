@@ -343,6 +343,7 @@ final class MemosUITests: XCTestCase {
         app.typeKey("p", modifierFlags: .command)
         let search = app.textFields["Search memos…"]
         XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
+        // The overlay must take the first keystroke without an extra click.
         app.typeText(first)
         expectValue(first, in: search)
         app.typeKey(.return, modifierFlags: [])
@@ -406,6 +407,7 @@ final class MemosUITests: XCTestCase {
         let settings = app.windows["com_apple_SwiftUI_Settings_window"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
         selectTab("Shortcuts", in: settings)
+        // The first of the app's own shortcuts, after the two global ones.
         let remove = settings.buttons.matching(identifier: "Remove Shortcut").element(boundBy: 2)
         XCTAssertTrue(remove.waitForExistence(timeout: 5), settings.debugDescription)
         XCTAssertFalse(settings.buttons["Restore Default"].exists)

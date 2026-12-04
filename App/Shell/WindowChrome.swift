@@ -8,11 +8,13 @@ final class WindowChrome: NSObject {
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
         self.window = window
+        // An empty unified toolbar gives the tall title bar the buttons are centered in.
         window.toolbar = NSToolbar()
         window.toolbarStyle = .unified
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
+        // The backdrop draws the rounder shape; the window itself paints nothing.
         window.isOpaque = false
         window.backgroundColor = .clear
 

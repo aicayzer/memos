@@ -1,4 +1,5 @@
 :root {
+  /* The memo's text size, which the app sets; InkKit scales every metric from it through --inkkit-font-size. */
   font-size: 15px;
   color-scheme: light dark;
 }
@@ -19,6 +20,7 @@ body {
   --inkkit-padding-top: 24px;
   --inkkit-padding-inline: 24px;
   --inkkit-padding-bottom: 96px;
+  /* Text focus uses the caret; embedded controls keep their keyboard rings. */
   --inkkit-surface-focus-width: 0;
   --inkkit-code-keyword: light-dark(#a626a4, #c678dd);
   --inkkit-code-string: light-dark(#50a14f, #98c379);

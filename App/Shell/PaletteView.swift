@@ -29,6 +29,7 @@ struct PaletteView: View {
     private static let rowHeight: CGFloat = 35
     private static let listPadding: CGFloat = 8
     private static let labelHeight: CGFloat = 24
+    // A sliver of the eighth row shows, so a longer list reads as one that scrolls; the memo list is cut at the same height.
     static let listHeight = listPadding + labelHeight * 2 + rowHeight * 7.45
     static let maxHeight = fieldHeight + 1 + listHeight
 

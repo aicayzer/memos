@@ -192,6 +192,7 @@ extension AppModel {
         convertingStorage = true
         defer { convertingStorage = false }
         var savedAside: URL?
+        // Without copying, text the store can't take goes to a file, so the sign-out isn't held up by it.
         if copying {
             guard await flush() else { return }
         } else {

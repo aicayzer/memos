@@ -25,6 +25,7 @@ import Testing
         #expect(KeyCombo(event: event(" ", keyCode: 49)) == KeyCombo("Space", []))
         #expect(KeyCombo(event: event("n", flags: [.command, .capsLock, .function])) == KeyCombo("n", [.command]))
         #expect(KeyCombo(event: event("\u{F710}", flags: [.command])) == KeyCombo("F13", [.command]))
+        // A special key the web has no name for, such as Insert, is not a shortcut at all.
         #expect(KeyCombo(event: event("\u{F727}", flags: [.command])) == nil)
     }
 
@@ -69,6 +70,8 @@ import Testing
         #expect(KeyCombo("Unknown", [.command]).menuItem(in: menu) == nil)
     }
 
+    // The test host is the app, whose menu SwiftUI built: every first key must be found there, or a global hotkey
+    // could take one of the app's own keys.
     @Test @MainActor func theAppsOwnMenuIsFoundForEveryFirstKey() throws {
         let menu = try #require(NSApp.mainMenu)
         for shortcut in Shortcut.app {
@@ -201,6 +204,7 @@ import Testing
         let added = ShortcutRow(shortcut: .sidePane, index: 1, key: nil, isAdded: true)
         let rows = settings.rows(for: [.sidePane, .newMemo], adding: added)
         #expect(rows.map(\.isAdded) == [false, true, false, false])
+        // Past the end, or on a shortcut without keys, the box still shows once, at the end.
         settings.setKeys([], for: .newMemo)
         let far = ShortcutRow(shortcut: .sidePane, index: 9, key: nil, isAdded: true)
         #expect(settings.rows(for: [.sidePane], adding: far).map(\.isAdded) == [false, false, true])
@@ -215,6 +219,7 @@ import Testing
         #expect(settings.keys(for: .sidePane) == [KeyCombo("ArrowLeft", [.option, .command]), KeyCombo("F2", [])])
         settings.record(KeyCombo("F3", []), in: ShortcutRow(shortcut: .sidePane, index: 1, key: nil, isAdded: true))
         #expect(settings.keys(for: .sidePane) == [KeyCombo("ArrowLeft", [.option, .command]), KeyCombo("F3", []), KeyCombo("F2", [])])
+        // A box whose key has gone since it was clicked still takes what was typed.
         settings.setKeys([], for: .sidePane)
         settings.record(KeyCombo("F4", []), in: second)
         #expect(settings.keys(for: .sidePane) == [KeyCombo("F4", [])])
@@ -228,6 +233,7 @@ import Testing
         let rows = settings.rows(for: [.sidePane])
         settings.clear(rows[0])
         #expect(settings.keys(for: .sidePane) == [KeyCombo(".", [.command])])
+        // The second row's key has moved up, so the stale row clears nothing.
         settings.clear(rows[1])
         #expect(settings.keys(for: .sidePane) == [KeyCombo(".", [.command])])
         settings.clear(ShortcutRow(shortcut: .newMemo, index: 0, key: nil))

@@ -70,6 +70,7 @@ import Testing
         #expect(model.unavailable == "Sign in.")
         #expect(editor.text == "Kept and typed")
         #expect(alerts == 0)
+        // Closing or quitting says why it can't, rather than losing the text.
         #expect(await model.flush() == false)
         #expect(alerts == 1)
 
@@ -109,6 +110,7 @@ import Testing
         let file = try #require(revealed.first)
         #expect(file.deletingLastPathComponent().resolvingSymlinksInPath() == model.recoveryFolder.resolvingSymlinksInPath() && file.pathExtension == "md")
         #expect(try String(contentsOf: file, encoding: .utf8) == "Kept and typed")
+        // The text is also still in the window, so a store that comes back takes it.
         await store.set(away: false)
         model.storeChanged()
         await model.settle()
@@ -154,6 +156,8 @@ import Testing
         #expect(stamp >= before && stamp <= after)
     }
 
+    // A Marfa library whose copy stops answering after the window opened on a memo, as while it fills again or after
+    // Marfa refuses its key; text is then typed over the memo and the store can't take it.
     private func marfaModel(typing text: String) async throws -> (AppModel, LibraryStore, FakeEditor, URL) {
         let root = try temporaryFolder()
         let noteType = try await MarfaFixture.noteType()
@@ -487,6 +491,7 @@ import Testing
     @Test func theTrashKeepsTheTextOnScreenAndGivesItBack() async throws {
         let (model, store, editor) = await model("Open\n")
         let opened = try #require(model.current)
+        // Typed, and not yet saved.
         editor.type("Open, edited\n")
         await model.delete(opened)
         let kept = try await model.trashedMemos()

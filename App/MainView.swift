@@ -36,6 +36,7 @@ struct MainView: View {
         .frame(minHeight: 240)
         // The backdrop fills the title bar too; a background alone stops at the safe area in a hosting view.
         .background { WindowBackdrop(opacity: model.windowOpacity, tint: model.backdropTint, blur: model.backdropBlur).ignoresSafeArea() }
+        // Hidden, but the title is what accessibility and Mission Control call the window.
         .onChange(of: model.title, initial: true) { model.window?.title = model.title }
 
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
@@ -44,6 +45,7 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             guard (note.object as? NSWindow) === model.window else { return }
             active = false
+            // A palette left open in a window that lost focus would still take the next keystrokes.
             if model.overlay == .palette || model.overlay == .browse { model.overlay = nil }
         }
         .onChange(of: model.overlay) { _, _ in
@@ -75,6 +77,7 @@ struct MainView: View {
             if let words = model.current != nil ? model.unavailable ?? model.signInPrompt : nil {
                 Text(words).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
             }
+            // With no memo to show, typing would be kept nowhere, so the editor gives way to the reason.
             let noMemo = model.current == nil ? model.unavailable : nil
             EditorView(editor: model.editor)
                 .opacity(noMemo == nil ? 1 : 0)
@@ -159,6 +162,7 @@ struct MainView: View {
         .animation(.easeOut(duration: 0.15), value: active)
     }
 
+    // The top is where a full palette puts it, so the field never moves under the typing as results come and go.
     private func paletteInsets(in height: CGFloat) -> EdgeInsets {
         let top = max(Chrome.rowHeight + 8, height * 0.4 - PaletteView.maxHeight / 2)
         return EdgeInsets(top: top, leading: 22, bottom: 16, trailing: 22)

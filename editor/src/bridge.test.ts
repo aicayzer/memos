@@ -8,6 +8,8 @@ import {
   type EditorOptions,
 } from '@withmarfa/inkkit'
 
+// The page the app loads, driven as the app drives it: through window.editor, with what the page posts to the host
+// collected. InkKit itself is reached only to type, as a key press does.
 type Message = Record<string, unknown>
 interface Bridge {
   setDiagnosticsEnabled(enabled: boolean): void
@@ -278,6 +280,7 @@ describe('formatting', () => {
 
 describe('an edit that InkKit refuses', () => {
   const picture = `images/${'a'.repeat(64)}.png`
+  // Every entry the app sends an edit through, refused as another memo's; native code shows `message` as it arrives.
   const other = 'Document changed'
   const stale = [
     ['a format', () => bridge().format('bold', null, generation - 1)],

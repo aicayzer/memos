@@ -14,7 +14,8 @@ on:
 
 concurrency:
   # A draft and a ready run have groups of their own, so a draft run queued just after marking ready never
-  # cancels the run that gates the merge. A run on main is never cancelled once it starts.
+  # cancels the run that gates the merge. A run on main is never cancelled once it starts; a newer push waits behind
+  # it and may replace an older waiting run, which is safe because every push runs every lane.
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -107,6 +108,7 @@ jobs:
           xcodegen generate
           git diff --exit-code -- Memos.xcodeproj App/Info.plist App/Memos.entitlements
           test -z "$(git ls-files --others --exclude-standard Memos.xcodeproj App/Info.plist App/Memos.entitlements)"
+      # The editor bundle builds here once; the later step finds it up to date.
       - name: Build for testing
         run: |
           xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
@@ -180,6 +182,7 @@ jobs:
     needs: [changes, editor]
     if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request'
     runs-on: xcode-27
+    # Successful builds took 11 to 22 minutes.
     timeout-minutes: 40
     steps:
       - name: Require a hosted runner
