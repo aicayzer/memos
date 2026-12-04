@@ -91,11 +91,12 @@ extension AppModel {
     }
 
     func browseItems(_ query: String) async -> [PaletteItem] {
-        await memos(matching: query).map { memo in
+        let conflicts = await conflictedCopies()
+        return await memos(matching: query).map { memo in
             PaletteItem(
                 id: memo.id.uuidString,
                 title: memo.title,
-                subtitle: memo.updatedAt.formatted(.relative(presentation: .named)),
+                subtitle: conflicts[memo.id]?.label ?? memo.updatedAt.formatted(.relative(presentation: .named)),
                 symbol: memo.favorite ? "star.fill" : "doc.text",
                 accented: memo.favorite,
                 restoresEditor: false

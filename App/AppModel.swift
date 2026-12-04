@@ -48,6 +48,11 @@ final class AppModel {
     var settingsToast: SettingsToast?
     var textWarning: String?
     var notSent: String?
+    // Set when the open memo is a conflicted copy.
+    private(set) var conflictedCopy: ConflictedCopy?
+    // A conflicted copy Marfa made of a memo, by that memo, until the person opens or dismisses it.
+    private(set) var conflictNotices: [Memo.ID: Memo.ID] = [:]
+    var conflictNotice: Memo.ID? { current.flatMap { conflictNotices[$0.id] } }
     var unavailable: String?
     var signInPrompt: String? {
         marfaStatus?.connection == .needsSignIn
@@ -380,6 +385,32 @@ final class AppModel {
     func followRecreatedMemos() async {
         guard let library = store as? LibraryStore else { return }
         await followMovedIDs(await library.takeRecreated())
+    }
+
+    func followConflictedCopies() async {
+        guard let library = store as? LibraryStore else { return }
+        conflictNotices.merge(await library.takeConflictedCopies()) { $1 }
+    }
+
+    func conflictedCopies() async -> [Memo.ID: ConflictedCopy] {
+        guard let library = store as? LibraryStore else { return [:] }
+        return await library.conflictedCopies()
+    }
+
+    func openConflictedCopy() async {
+        guard let original = current?.id, let made = conflictNotices[original] else { return }
+        await open(made)
+        if current?.id == made { conflictNotices[original] = nil }
+    }
+
+    func dismissConflictNotice() {
+        guard let original = current?.id else { return }
+        conflictNotices[original] = nil
+    }
+
+    func openOriginal() async {
+        guard let original = conflictedCopy?.original else { return }
+        await open(original)
     }
 
     func start() async {
@@ -939,16 +970,29 @@ final class AppModel {
 
     private func show(_ memo: Memo, recording: Bool = true, keepingCaret: Bool = false) {
         if memo.id != current?.id, overlay == .find { dismissOverlay(restoringEditor: false) }
-        if memo.id != current?.id { notSent = nil }
+        if memo.id != current?.id {
+            notSent = nil
+            conflictedCopy = nil
+        }
+        conflictNotices = conflictNotices.filter { $0.value != memo.id }
         current = memo
         unavailable = nil
-        Task { await refreshNotSent() }
+        Task {
+            await refreshNotSent()
+            await refreshConflictedCopy()
+        }
         editor.documentID = String(describing: memo.id)
         savedMarkdown = memo.markdown
         unsaved = nil
         if recording { history.push(memo.id) }
         defaults.set(memo.id.uuidString, forKey: Self.lastMemoKey)
         if keepingCaret { editor.reload(memo.markdown) } else { editor.load(memo.markdown) }
+    }
+
+    private func refreshConflictedCopy() async {
+        guard let id = current?.id, let library = store as? LibraryStore else { conflictedCopy = nil; return }
+        let found = await library.conflictedCopy(id)
+        if current?.id == id { conflictedCopy = found }
     }
 
     private func refreshNotSent() async {
@@ -986,8 +1030,10 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             await refreshStorage()
             await followRecreatedMemos()
+            await followConflictedCopies()
             storeGeneration += 1
             await refreshNotSent()
+            await refreshConflictedCopy()
             guard let id = current?.id else {
                 if unavailable != nil, !Task.isCancelled { await showFirstMemo() }
                 return

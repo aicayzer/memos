@@ -6,6 +6,7 @@ struct SidePane: View {
     let active: Bool
     @State private var query = ""
     @State private var groups: [MemoGroup] = []
+    @State private var conflicts: [Memo.ID: ConflictedCopy] = [:]
     @State private var day = 0
 
     var body: some View {
@@ -90,6 +91,9 @@ struct SidePane: View {
         .task(id: RefreshKey(query: query, memo: model.current, day: day, store: model.storeGeneration)) {
             let listed = await model.memos(matching: query)
             guard !Task.isCancelled else { return }
+            let marked = await model.conflictedCopies()
+            guard !Task.isCancelled else { return }
+            conflicts = marked
             groups = MemoGroup.grouped(listed)
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in day += 1 }
@@ -116,7 +120,8 @@ struct SidePane: View {
     private func row(_ memo: Memo) -> some View {
         let isCurrent = memo.id == model.current?.id
         return TimelineView(.periodic(from: .now, by: 60)) { context in
-            MemoSidebarRow(title: isCurrent ? model.title : memo.title, updatedAt: memo.updatedAt, selected: isCurrent, now: context.date)
+            MemoSidebarRow(title: isCurrent ? model.title : memo.title, updatedAt: memo.updatedAt, selected: isCurrent,
+                           now: context.date, conflictedCopy: conflicts[memo.id])
         }
     }
 

@@ -5,15 +5,25 @@ struct MemoSidebarRow: View {
     let updatedAt: Date
     let selected: Bool
     let now: Date
+    var conflictedCopy: ConflictedCopy?
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 13))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let conflictedCopy {
+                    Label(conflictedCopy.label, systemImage: "doc.on.doc")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(Self.relativeDate(updatedAt, now: now))
                 .font(.system(size: 10))
                 .monospacedDigit()
@@ -26,9 +36,9 @@ struct MemoSidebarRow: View {
         .background(.primary.opacity(selected ? 0.085 : hovering ? 0.045 : 0), in: .rect(cornerRadius: 9))
         .contentShape(.rect)
         .onHover { hovering = $0 }
-        .help("\(title)\n\(updatedAt.formatted(date: .abbreviated, time: .shortened))")
+        .help([title, conflictedCopy?.label, updatedAt.formatted(date: .abbreviated, time: .shortened)].compactMap(\.self).joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
+        .accessibilityLabel([title, conflictedCopy?.label].compactMap(\.self).joined(separator: ", "))
         .accessibilityValue(updatedAt.formatted(.relative(presentation: .named)))
     }
 

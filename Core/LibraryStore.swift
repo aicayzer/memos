@@ -209,6 +209,21 @@ actor LibraryStore: MemoStore, ImageStore {
         return await store.notSent(id)
     }
 
+    func conflictedCopies() async -> [Memo.ID: ConflictedCopy] {
+        guard let store = try? await marfaStore() else { return [:] }
+        return await store.conflictedCopies()
+    }
+
+    func conflictedCopy(_ id: Memo.ID) async -> ConflictedCopy? {
+        guard let store = try? await marfaStore() else { return nil }
+        return await store.conflictedCopy(id)
+    }
+
+    func takeConflictedCopies() async -> [Memo.ID: Memo.ID] {
+        guard let store = try? await marfaStore() else { return [:] }
+        return await store.takeConflictedCopies()
+    }
+
     func marfaStatus() async -> MarfaStatus? {
         guard let store = try? await marfaStore() else { return nil }
         return await store.status()
