@@ -955,6 +955,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         guard fromOtherInstances == exportedInstanceWrites else { return .changedDuringConversion }
         let refused = await refusedCreates(in: writes)
         let deleted = Set(writes.filter { $0.kind == .deleteItem }.compactMap(\.itemId))
+        let carriable = Set(writes.filter { $0.kind == .deleteItem && !Self.heldForAnotherInstance($0) }.compactMap(\.itemId))
         for (item, texts) in Self.texts(in: writes.filter { !fromOtherInstances.contains($0) }) {
             let unsent = TextRule.unsent(texts)
             let lost = refused.contains(item) ? [] : unsent.lost
@@ -967,7 +968,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             if refused.contains(item) { continue }
             if deleted.contains(item) {
                 // A delete Marfa has the text for is in its Trash; one it doesn't is carried by the move.
-                if unsent.newest != nil, try await binned(item), !(UUID(uuidString: item).map(exportedDeleted.contains) ?? false) {
+                if carriable.contains(item), unsent.newest != nil, try await binned(item),
+                   !(UUID(uuidString: item).map(exportedDeleted.contains) ?? false) {
                     return .changedDuringConversion
                 }
                 continue
