@@ -107,7 +107,11 @@ import Testing
 
         let blocker = root.appending(path: "store.json.trash.json")
         try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        let libraries = root.appending(path: "libraries")
+        let generations = { ((try? FileManager.default.contentsOfDirectory(atPath: libraries.path)) ?? []).sorted() }
+        let before = generations()
         await #expect(throws: (any Error).self) { _ = try await store.convert(toMarkdown: false) }
+        #expect(generations() == before)
         #expect(try await store.marfaStatus() != nil)
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Stays\n"])
 

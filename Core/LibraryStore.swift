@@ -855,8 +855,8 @@ actor LibraryStore: MemoStore, ImageStore {
         }
         try check()
         try Data(generation.uuidString.utf8).write(to: staging.appending(path: ".memos-library"), options: .atomic)
-        try FileManager.default.moveItem(at: staging, to: destination)
         if !enabled, !deleted.isEmpty { try keepInTrash(deleted, read: read) }
+        try FileManager.default.moveItem(at: staging, to: destination)
         let committed = Location(markdown: enabled, path: enabled ? destination.path : destination.appending(path: "store.json").path,
                                  bookmark: enabled && bookmark != nil ? try destination.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) : nil,
                                  generation: generation, recovery: recovery, retiredMarfa: retiredMarfa)
