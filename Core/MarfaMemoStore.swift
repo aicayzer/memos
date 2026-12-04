@@ -578,12 +578,15 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     struct LocalExport {
         var memos: [Memo]
         var instanceWrites: Set<QueuedWrite> = []
+        // Memos deleted before Marfa had their text, which Marfa's Trash can't give back.
+        var deleted: [Memo] = []
     }
 
     func localExport() async throws -> LocalExport {
         let projected = try await allMemos()
+        let deleted = try await deletedBeforeSent()
         let writes = Self.textForOtherInstances(in: try await copy.queue.all())
-        guard !writes.isEmpty else { return LocalExport(memos: projected) }
+        guard !writes.isEmpty else { return LocalExport(memos: projected, deleted: deleted) }
         let confirmed = try await confirmedMemosForExport()
         var memos = Dictionary(uniqueKeysWithValues: projected.map { ($0.id, $0) })
         for (item, drafts) in Dictionary(grouping: writes, by: \.itemId) {
@@ -606,7 +609,25 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 memos[visible.id] = visible
             }
         }
-        return LocalExport(memos: Array(memos.values), instanceWrites: Set(writes))
+        return LocalExport(memos: Array(memos.values), instanceWrites: Set(writes), deleted: deleted)
+    }
+
+    // The delete waits in the queue behind a create Marfa hasn't taken, or behind a put-back after Marfa went back to an
+    // earlier point, so the memo is in no Trash of Marfa's and its text is only in the queue.
+    private func deletedBeforeSent() async throws -> [Memo] {
+        let writes = try await queued()
+        let deletes = Set(writes.filter { $0.kind == .deleteItem && !Self.heldForAnotherInstance($0) }.compactMap(\.itemId))
+        guard !deletes.isEmpty else { return [] }
+        let fromOtherInstances = Set(Self.textForOtherInstances(in: writes))
+        let refused = await refusedCreates(in: writes)
+        let texts = Dictionary(uniqueKeysWithValues: Self.texts(in: writes.filter { !fromOtherInstances.contains($0) })
+            .map { ($0.item, $0.texts) })
+        let rows = try await readable {
+            try await copy.items.list(ListFilters(types: [MarfaPlace.noteType], states: [.trashed], tier: place.marfaTier))
+        }
+        return rows.rows.filter {
+            deletes.contains($0.id) && !refused.contains($0.id) && TextRule.unsent(texts[$0.id] ?? []).newest != nil
+        }.compactMap(memo(of:)).sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
     // The working copy projects old drafts over rows in the replacement instance, so the confirmed bodies are read from a
@@ -911,7 +932,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     }
 
     // A memo Marfa refused to create isn't text left behind: it is among the memos, with the newest text queued for it.
-    func textLeftBehind(exportedInstanceWrites: Set<QueuedWrite> = []) async throws -> StorageError? {
+    func textLeftBehind(exportedInstanceWrites: Set<QueuedWrite> = [], exportedDeleted: Set<Memo.ID> = []) async throws -> StorageError? {
         let writes = try await queued()
         let fromOtherInstances = Set(Self.textForOtherInstances(in: writes))
         guard fromOtherInstances == exportedInstanceWrites else { return .changedDuringConversion }
@@ -927,7 +948,14 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                 if !refused.contains(kept), try await !shows(kept), try await !binned(kept) { return .changedDuringConversion }
             }
             if refused.contains(item) { continue }
-            guard let newest = unsent.newest, !deleted.contains(item), try await !shows(item) else { continue }
+            if deleted.contains(item) {
+                // A delete Marfa has the text for is in its Trash; one it doesn't is carried by the move.
+                if unsent.newest != nil, try await binned(item), !(UUID(uuidString: item).map(exportedDeleted.contains) ?? false) {
+                    return .changedDuringConversion
+                }
+                continue
+            }
+            guard let newest = unsent.newest, try await !shows(item) else { continue }
             let last = writes.first { $0.seq == newest.seq }
             if case .blocked(.credentialRefused, _)? = last?.verdict {
                 return .invalid("A change to “\(Memo.title(for: newest.text))” can't be sent until you sign in to Marfa again. Sign in again, then move your memos. Storage has not changed.")

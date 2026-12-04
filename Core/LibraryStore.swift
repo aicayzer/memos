@@ -773,16 +773,17 @@ actor LibraryStore: MemoStore, ImageStore {
             let exported = try await store.localExport()
             let memos = exported.memos
             var images: [String: Data] = [:]
-            for memo in memos {
+            for memo in memos + exported.deleted {
                 for path in ImageReference.references(in: memo.markdown) where images[path] == nil {
                     images[path] = try await store.imageBytes(path, title: memo.title)
                 }
             }
             // Text Marfa answered without keeping since the freeze would be left in the retired copy.
-            if let left = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites) { throw left }
+            if let left = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites,
+                                                         exportedDeleted: Set(exported.deleted.map(\.id))) { throw left }
             let status = try locked {
                 guard try committed().marfa == place else { throw StorageError.changedDuringConversion }
-                return try writeGeneration(memos, images: Set(images.keys), read: { images[$0]! }, toMarkdown: enabled, parent: parent,
+                return try writeGeneration(memos, deleted: exported.deleted, images: Set(images.keys), read: { images[$0]! }, toMarkdown: enabled, parent: parent,
                                            bookmark: bookmark, recovery: place.store, retiredMarfa: place) {}
             }
             marfa = nil
@@ -794,9 +795,15 @@ actor LibraryStore: MemoStore, ImageStore {
         }
     }
 
-    private func writeGeneration(_ memos: [Memo], images: Set<String>, read: (String) throws -> Data, toMarkdown enabled: Bool,
-                                 parent: URL?, bookmark: Data?, recovery: String?, retiredMarfa: MarfaPlace?,
+    // `deleted` are memos the person deleted that nothing else can give back. A Markdown folder keeps each one as a file
+    // and moves it to the Mac's Trash once the move is committed, so one that can't be moved stays as a memo.
+    private func writeGeneration(_ memos: [Memo], deleted: [Memo] = [], images: Set<String>, read: (String) throws -> Data,
+                                 toMarkdown enabled: Bool, parent: URL?, bookmark: Data?, recovery: String?, retiredMarfa: MarfaPlace?,
                                  check: () throws -> Void) throws -> StorageStatus {
+        let shown = enabled ? memos + deleted : memos
+        let trashOnly = enabled ? [] : deleted.reduce(into: Set<String>()) { $0.formUnion(ImageReference.references(in: $1.markdown)) }
+            .subtracting(memos.reduce(into: Set<String>()) { $0.formUnion(ImageReference.references(in: $1.markdown)) })
+        let images = images.subtracting(trashOnly)
         let generation = UUID()
         let base: URL
         if enabled {
@@ -816,7 +823,7 @@ actor LibraryStore: MemoStore, ImageStore {
         defer { if FileManager.default.fileExists(atPath: staging.path) { try? FileManager.default.removeItem(at: staging) } }
         let staged = Location(markdown: enabled, path: enabled ? staging.path : staging.appending(path: "store.json").path, bookmark: nil, generation: generation)
         if enabled {
-            for memo in memos { try insert(memo, at: staged) }
+            for memo in shown { try insert(memo, at: staged) }
         } else {
             try MemoFile.encode(memos).write(to: URL(fileURLWithPath: staged.path), options: .atomic)
         }
@@ -828,19 +835,50 @@ actor LibraryStore: MemoStore, ImageStore {
             guard try Data(contentsOf: target) == data else { throw StorageError.invalid("An image could not be verified.") }
         }
         let roundTrip = try entries(at: staged).map(\.memo).sorted { $0.id.uuidString < $1.id.uuidString }
-        guard roundTrip == memos.sorted(by: { $0.id.uuidString < $1.id.uuidString }) else {
+        guard roundTrip == shown.sorted(by: { $0.id.uuidString < $1.id.uuidString }) else {
             throw StorageError.invalid("The converted memos did not match the originals. Storage has not changed.")
         }
         try check()
         try Data(generation.uuidString.utf8).write(to: staging.appending(path: ".memos-library"), options: .atomic)
         try FileManager.default.moveItem(at: staging, to: destination)
+        if !enabled, !deleted.isEmpty { try keepInTrash(deleted, read: read) }
         let committed = Location(markdown: enabled, path: enabled ? destination.path : destination.appending(path: "store.json").path,
                                  bookmark: enabled && bookmark != nil ? try destination.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) : nil,
                                  generation: generation, recovery: recovery, retiredMarfa: retiredMarfa)
         try JSONEncoder().encode(committed).write(to: manifestURL, options: .atomic)
         observed.removeAll()
         settled = nil
+        if enabled, !deleted.isEmpty { trashFiles(of: deleted, at: committed) }
         return statusOf(committed)
+    }
+
+    // Written before the move is committed, as a delete is, so a stop between the writes leaves the memo kept.
+    private func keepInTrash(_ deleted: [Memo], read: (String) throws -> Data) throws {
+        var kept = try trashEntries()
+        let trashedAt = Self.milliseconds(now())
+        for memo in deleted {
+            for path in ImageReference.references(in: memo.markdown) {
+                let target = trashImages.appending(path: path)
+                guard !FileManager.default.fileExists(atPath: target.path) else { continue }
+                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try read(path).write(to: target, options: .atomic)
+            }
+            kept.removeAll { $0.id == memo.id }
+            kept.append(TrashedMemo(memo: memo, trashedAt: trashedAt))
+        }
+        try writeTrash(kept)
+    }
+
+    private func trashFiles(of deleted: [Memo], at location: Location) {
+        do {
+            let ids = Set(deleted.map(\.id))
+            for entry in try entries(at: location) where ids.contains(entry.memo.id) {
+                do { _ = try coordinated(entry.url) { try trash(entry.url) } }
+                catch { storageLog.error("moved memo stays as a file: \(error.localizedDescription, privacy: .public)") }
+            }
+        } catch {
+            storageLog.error("moved memos stay as files: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private static func unusedFolder(in parent: URL) -> URL {
