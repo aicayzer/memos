@@ -12,8 +12,6 @@ enum LiveServer {
     }()
 }
 
-/// Twenty memos and two images to a real Marfa and back, through the app's own conversion and store. Runs only
-/// when the test runner passes `MARFA_API_URL` and `MARFA_API_KEY` for a throwaway test instance.
 @Suite(.enabled(if: LiveServer.url != nil, "needs MARFA_API_URL and MARFA_API_KEY"), .serialized)
 struct MarfaLiveTests {
 
@@ -106,10 +104,6 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
-    /// The memos went to Marfa and came back, and this Mac kept no copy of Marfa. Since then this Mac edited one,
-    /// Marfa edited one, got a note of its own and lost one. With nothing to say which side changed, moving in again
-    /// writes over neither: each memo whose text differs is kept twice, the unchanged one once, and the deleted
-    /// one's text comes back under a new ID. The image the separate memo shows is the one Marfa holds, not a new one.
     @Test(.timeLimit(.minutes(2))) func movingInAgainWithNoCopyOfMarfaWritesOverNeitherSide() async throws {
         guard let url = LiveServer.url, let server = try Server.fromEnvironment() else {
             Issue.record("the environment names no server")
@@ -183,10 +177,6 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
-    /// The memos went to Marfa and back to Markdown files, and the old copy still holds the text both last had.
-    /// Marfa edited two, this Mac edited one of those and a third, then another app touched every file, so this
-    /// Mac's times are all later. Moving in again decides by text, not by time: Marfa's edit stays, the memo both
-    /// changed is kept twice, and only this Mac's own edit is sent, finding its image already attached.
     @Test(.timeLimit(.minutes(2))) func movingInAgainWithTheOldCopyDecidesByTextNotFileTimes() async throws {
         guard let url = LiveServer.url, let server = try Server.fromEnvironment() else {
             Issue.record("the environment names no server")
@@ -259,9 +249,6 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
-    /// The memos went to the feed and came back, with the feed's own notes, then move to the library. The feed
-    /// still holds them, and the library's copy holds none of it, so every memo takes a new ID there and nothing
-    /// collides with the feed's.
     @Test(.timeLimit(.minutes(2))) func movingInAgainAsAnotherTierGivesEveryMemoANewID() async throws {
         guard let url = LiveServer.url, let server = try Server.fromEnvironment() else {
             Issue.record("the environment names no server")
@@ -311,8 +298,6 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
-    /// The refill a place change makes is the copy's own hydration, which keeps the queue: a write made before it
-    /// is still queued after it and reaches Marfa where it was written.
     @Test(.timeLimit(.minutes(2))) func aQueuedWriteSurvivesFillingTheCopyForAnotherTier() async throws {
         guard let server = try Server.fromEnvironment() else {
             Issue.record("the environment names no server")
@@ -352,8 +337,6 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
-    /// The same through the library: a memo with text still on its way when the place changes stays in Marfa, where
-    /// it was written, and Memos no longer shows it until the place is chosen again.
     @Test(.timeLimit(.minutes(2))) func aMemoWrittenJustBeforeAPlaceChangeReachesMarfaWhereItWasWritten() async throws {
         guard let url = LiveServer.url, let server = try Server.fromEnvironment() else {
             Issue.record("the environment names no server")
@@ -400,7 +383,7 @@ struct MarfaLiveTests {
         if let failure { throw failure }
     }
 
-    /// The Trash is read from the server, which a fake copy can't stand in for.
+    // The Trash is read from the server, which a fake copy can't stand in for.
     @Test(.timeLimit(.minutes(2))) func aDeletedMemoIsListedInTheTrashAndRestored() async throws {
         let url = try #require(LiveServer.url.flatMap(URL.init(string:)))
         let server = try #require(try Server.fromEnvironment())
@@ -453,7 +436,6 @@ struct MarfaLiveTests {
         }
     }
 
-    /// Leaves the test instance as it was: every memo this run tagged, in either tier, and the image items it attached.
     private func removeEverything(tagged tag: String, images: [ImageReference], from reader: WorkingCopy) async throws {
         _ = try await reader.hydrate(types: [MarfaPlace.noteType, MarfaPlace.imageType], tier: .all)
         let names = Set(images.map { String($0.path.dropFirst(ImageReference.folder.count + 1)) })
@@ -476,9 +458,6 @@ enum LiveSignIn {
     static let wanted = ProcessInfo.processInfo.environment["MEMOS_LIVE_SIGN_IN"] == "1"
 }
 
-/// A device sign-in that asks for exactly the scopes Memos asks for, then every kind of write Memos makes under
-/// it. The owner approves the code the test prints, so it runs only when the runner also passes
-/// `MEMOS_LIVE_SIGN_IN=1`. The sign-in is kept in memory, never in a keychain, and ended at the close.
 @Suite(.enabled(if: LiveServer.url != nil && LiveSignIn.wanted, "needs MARFA_API_URL, MARFA_API_KEY and MEMOS_LIVE_SIGN_IN=1"))
 struct MarfaLiveSignInTests {
     @Test(.timeLimit(.minutes(2))) func everyWriteMemosMakesIsAllowedByItsOwnScopes() async throws {

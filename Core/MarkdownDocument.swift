@@ -1,7 +1,7 @@
 import Foundation
 
-/// Only our single-line JSON flow mapping is interpreted. It is valid YAML; all other frontmatter
-/// stays opaque so reading a note cannot reformat another application's metadata.
+// Only our single-line JSON flow mapping is interpreted (valid YAML); all other frontmatter stays opaque, so reading
+// a note cannot reformat another application's metadata.
 enum MarkdownDocument {
     private static let marker = "memos: "
 

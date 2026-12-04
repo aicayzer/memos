@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// The types an image is kept in. Anything else a memo is given is converted to one of them first.
 enum ImageType: String, CaseIterable, Sendable {
     case png, jpeg, gif, webp
 
@@ -22,7 +21,6 @@ enum ImageType: String, CaseIterable, Sendable {
         return allCases.first { $0.rawValue == name }
     }
 
-    /// What the bytes themselves say they are; the name a file arrived under is not trusted.
     init?(sniffing data: Data) {
         let bytes = [UInt8](data.prefix(16))
         func matches(_ signature: [UInt8?], at offset: Int) -> Bool {
@@ -37,18 +35,13 @@ enum ImageType: String, CaseIterable, Sendable {
     }
 }
 
-/// An image as a memo refers to it: a path under the images folder, relative to the store file, which is
-/// what the markdown carries and what an export copies.
 struct ImageReference: Hashable, Sendable {
     let path: String
-    /// What to call it in the alt text; the file name says nothing, so it is usually empty.
     var alt = ""
 
-    /// The folder every reference sits in, beside the store file. Lower case, so the reference and the
-    /// folder are the same word wherever the memo is read.
+    // Lower case, so the reference and the folder are the same word wherever the memo is read.
     static let folder = "images"
 
-    /// Only a path this store wrote: the hash, a known extension, and nowhere else on the disk.
     static func isOurs(_ path: String) -> Bool {
         guard path.hasPrefix("\(folder)/") else { return false }
         let name = String(path.dropFirst(folder.count + 1))
@@ -59,11 +52,9 @@ struct ImageReference: Hashable, Sendable {
         return true
     }
 
-    /// Compiled once: a regex literal inside a function is compiled again on every call. Regex is not marked
-    /// Sendable, but it never changes after it is built and stores its compiled program atomically.
+    // nonisolated(unsafe): Regex is not Sendable, but this one never changes after it is built.
     nonisolated(unsafe) private static let inMarkdown = /!\[[^\]]*\]\(\s*<?([^)>\s]+)>?[^)]*\)/
 
-    /// Every image this store holds that the markdown refers to.
     static func references(in markdown: String) -> Set<String> {
         Set(markdown.matches(of: inMarkdown).map { String($0.1) }.filter(isOurs))
     }
@@ -80,21 +71,15 @@ enum ImageStoreError: LocalizedError {
 }
 
 protocol ImageStore: Sendable {
-    /// Keeps the bytes under their own hash and returns what a memo refers to them by. Bytes already held
-    /// are not written again.
     func save(_ data: Data) async throws -> ImageReference
-    /// Where a referenced image sits, or nil when the reference is not this store's.
     func url(for path: String) async -> URL?
-    /// Removes every image none of the memos refers to.
     func removeOrphans(keeping used: Set<String>) async
 }
 
-/// A folder beside the store file, one file per image, named for the SHA-256 of its bytes. Nothing in it
-/// ever changes, so it needs no lock: a name that is there is the image it names.
+// Nothing in it ever changes, so it needs no lock: a name that is there is the image it names.
 actor FolderImageStore: ImageStore {
     let folder: URL
 
-    /// Beside the store file, as the memos' relative paths read it.
     init(besideStoreAt storeURL: URL) {
         folder = storeURL.deletingLastPathComponent().appending(path: ImageReference.folder)
     }
@@ -125,8 +110,7 @@ actor FolderImageStore: ImageStore {
     }
 }
 
-/// Removes the images no memo refers to. The app and the intents both delete memos, so both
-/// sweep; `alsoKeeping` covers an edit that has not reached the store yet.
+// The app and the intents both delete memos, so both sweep. `unsaved` covers an edit that has not reached the store yet.
 enum ImageSweep {
     static func run(store: any MemoStore, images: any ImageStore, alsoKeeping unsaved: [String] = []) async {
         guard let memos = try? await store.list(matching: nil) else { return }

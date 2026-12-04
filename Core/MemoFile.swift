@@ -1,6 +1,5 @@
 import Foundation
 
-/// The JSON the internal store and a Markdown file's front matter hold memos in, with dates to the millisecond.
 enum MemoFile {
     static func decode(_ data: Data) throws -> [Memo] {
         try decoder.decode(File.self, from: data).memos
@@ -27,11 +26,11 @@ enum MemoFile {
     }
 
     // Whole seconds would tie memos made within one, and the order is read back from the file every time.
-    // The style still reads a date without them, which is what a hand edit or another writer would put.
+    // The style still reads a date without them, as a hand edit or another writer would put.
     private static let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
-    // Formatting a parsed Date directly can truncate a millisecond on each round trip. Derive the
-    // fraction from rounded integer milliseconds so repeated storage conversions keep dates stable.
+    // Formatting a parsed Date directly can truncate a millisecond on each round trip, so the fraction comes from
+    // rounded integer milliseconds.
     static func dateString(_ date: Date) -> String {
         let milliseconds = (date.timeIntervalSince1970 * 1000).rounded()
         let seconds = floor(milliseconds / 1000)
@@ -40,7 +39,6 @@ enum MemoFile {
         return String(whole.dropLast()) + String(format: ".%03dZ", fraction)
     }
 
-    /// The date as the file gives it back.
     static func canonicalDate(_ date: Date) -> Date {
         // dateString emits the same fixed format this parser accepts.
         try! dateFormat.parse(dateString(date))

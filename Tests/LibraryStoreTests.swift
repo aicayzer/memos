@@ -17,7 +17,6 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
         let trashed = Mutex<[URL]>([])
         defer { for url in trashed.withLock({ $0 }) { try? FileManager.default.removeItem(at: url) } }
-        // The real move, noting where the file went.
         let store = LibraryStore(fileURL: root.appending(path: "store.json"), trash: { url in
             let destination = try LibraryStore.moveToTrash(url)
             if let destination { trashed.withLock { $0.append(destination) } }
@@ -32,13 +31,11 @@ import Testing
         try await store.delete(memo.id)
 
         #expect(try await store.list(matching: nil).isEmpty)
-        // The Mac's Trash holds it, so the app has none to show.
         #expect(try await store.trashed().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         let destination = try #require(trashed.withLock { $0.first })
         #expect(destination.pathComponents.contains(".Trash"))
         #expect(try Data(contentsOf: destination) == bytes)
-        // Putting the file back brings the memo back.
         try FileManager.default.moveItem(at: destination, to: file)
         #expect(try await store.get(memo.id)?.markdown == memo.markdown)
     }
@@ -82,10 +79,10 @@ import Testing
         #expect(try await store.list(matching: "Kept").isEmpty)
         #expect(try await store.get(memo.id) == nil)
         #expect(try await store.trashed().map(\.memo) == [memo])
-        // A move away and back leaves the Trash, and the image comes back with its memo even if the library lost it.
         _ = try await store.convert(toMarkdown: true, parent: root)
         #expect(try await store.trashed().isEmpty)
         _ = try await store.convert(toMarkdown: false)
+        // The library lost the image; the Trash kept its own copy, so restoring brings it back.
         try FileManager.default.removeItem(at: #require(await store.url(for: reference.path)))
         #expect(try await store.trashed().map(\.memo) == [memo])
 
@@ -237,7 +234,6 @@ import Testing
         try Data("# Written by another app\n".utf8).write(to: old.appending(path: "plain.md"))
         let before = try await store.list(matching: nil)
         let files = try FileManager.default.contentsOfDirectory(atPath: old.path).sorted()
-        // Without a folder to go to, files stay where they are.
         #expect(try await store.convert(toMarkdown: true).location.path == old.path)
 
         let changed = try await store.convert(toMarkdown: true, parent: root)
@@ -264,7 +260,6 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: inside.path).isEmpty)
     }
 
-    /// The name is only a path, so a library in a folder named otherwise needs nothing done to it.
     @Test func aLibraryInAFolderUnderAnyOtherNameKeepsWorking() async throws {
         let (store, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

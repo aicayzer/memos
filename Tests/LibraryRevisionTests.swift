@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import Memos
 
-/// The watcher asks for a revision every second. These cover what it must notice, and that an unchanged
-/// library is answered from file stamps alone.
 @Suite struct LibraryRevisionTests {
     private static let png = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -24,8 +22,8 @@ import Testing
             .filter { $0.pathExtension == "md" }.sorted { $0.path < $1.path }
     }
 
-    /// Two writes never share a file system timestamp in practice; the pause keeps the tests from relying
-    /// on the clock's resolution.
+    // Two writes never share a file system timestamp in practice; the pause keeps the tests from relying
+    // on the clock's resolution.
     private func pause() async throws { try await Task.sleep(for: .milliseconds(5)) }
 
     @Test(arguments: [false, true])
