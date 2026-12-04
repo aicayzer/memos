@@ -100,6 +100,7 @@ InkKit owns Markdown preservation, editable tables, clipboard conversion and opt
 
 Report only a real problem: one that breaks the issue's acceptance criteria, a rule written in this file (quote it) or correctness, and say how it fails: the input, state or step, and what goes wrong. If you cannot say how it fails, it is not a finding. Leave formatting, lint and anything CI catches to CI, and skip any convention that is not written down. Check the whole tree, not only the diff, and name each finding by the check it breaks.
 
+- **Done.** What the pull request claims is true, the change was run for real in the conditions it will meet and not only compiled, and new behavior has a test that was seen failing first. A test that asserts absence has a witness: the same path with the condition removed produces the thing.
 - **True.** A comment, doc, instruction file or contract statement the change touches or leaves untrue is a finding, fixed in the same change. A claim of completeness ("all callers updated") is checked by searching, not accepted.
 - **Comments.** A comment that Comments bans is a finding, and so is an explanation added to answer a review: the answer belongs in the pull request. So is a cut comment that guarded a trap or an outside constraint.
 - **Keep what people made.** A refused, failed or uncertain write is kept where the person can get it back, never dropped or rolled over newer work.
