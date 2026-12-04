@@ -177,7 +177,6 @@ import Testing
             return store
         })
         _ = try await library.convertToMarfa(server: MarfaFixture.place().server)
-        // A move out that couldn't keep the edit stops, and the next one keeps it.
         do { _ = try await library.convert(toMarkdown: false) } catch is StorageError {
             _ = try await library.convert(toMarkdown: false)
         }
@@ -194,7 +193,6 @@ import Testing
             ([], nil, []),
             ([create("A", .unanswered)], "A", []),
             ([create("A", .taken), edit("B", .taken)], nil, []),
-            // Typed while a drain refused the create: the memo's text is the edit, which no drain answered yet.
             ([create("A", .refused), edit("B", .unanswered)], "B", []),
             ([create("A", .refused), edit("B", .refused)], "B", ["B"]),
             ([edit("A", .taken), edit("B", .unanswered)], "B", []),
@@ -203,23 +201,19 @@ import Testing
             ([edit("A", .refused), edit("B", .taken)], nil, ["A"]),
             ([edit("A", .refused), edit("B", .unanswered)], "B", ["A"]),
             ([edit("A", .taken), edit("B", .refused), edit("C", .refused), edit("D", .taken)], nil, ["B", "C"]),
-            // A create sends the memo's newest text, so it holds every text queued before it.
             ([edit("A", .refused), create("B", .unanswered)], "B", []),
             ([create("A", .refused), edit("B", .refused), create("B", .taken)], nil, []),
-            // A held edit there won't take, and here still shows, so a later edit was typed over it.
             ([edit("A", .held)], "A", ["A"]),
             ([edit("A", .held), edit("B", .taken)], nil, []),
             ([edit("A", .held), edit("B", .unanswered)], "B", []),
             ([edit("A", .held), edit("B", .held)], "B", ["B"]),
             ([edit("A", .held), edit("B", .refused)], "B", ["B"]),
-            // A refused edit stays its own memo when the held edit after it does too.
             ([edit("A", .refused), edit("B", .held)], "B", ["A", "B"]),
             ([edit("A", .refused), edit("B", .held), edit("C", .held)], "C", ["A", "C"]),
             ([edit("A", .held), edit("B", .refused), edit("C", .held)], "C", ["B", "C"]),
             ([edit("A", .refused), edit("B", .held), edit("C", .unanswered)], "C", ["A"]),
             ([edit("A", .refused), edit("A", .held)], "A", ["A"]),
             ([edit("A", .refused), edit("B", .held), edit("C", .taken)], nil, ["A"]),
-            // A held create is the memo's text: there holds none of the memo, and no other place shows it.
             ([create("A", .held)], "A", []),
         ]
         for (queued, newest, lost) in cases {
@@ -229,34 +223,25 @@ import Testing
         }
     }
 
-    /// A text there didn't take is kept unless a later text was typed over it: queued while here still showed it.
-    /// Here shows a refused text until the refusal is answered, and a held text until it is let go of.
     @Test func aLaterTextReplacesALostOneOnlyWhenItWasTypedOverIt() {
         typealias Q = TextRule.Queued
         func edit(_ text: String, _ answer: TextRule.Answer, queued: Int64, answered: Int64? = nil) -> Q {
             Q(text: text, answer: answer, seq: queued, answeredAfterSeq: answered)
         }
         let cases: [(queued: [Q], newest: String?, lost: [String])] = [
-            // Two refused edits: the second typed after the first's refusal came back, over there's text, or before it.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 4, answered: 5)], "B", ["A", "B"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 2, answered: 4)], "B", ["B"]),
-            // A refused edit, then a held one.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .held, queued: 4, answered: 5)], "B", ["A", "B"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .held, queued: 2, answered: 4)], "B", ["B"]),
-            // A held edit, then a refused one: here still showed the held text, however late the second was typed.
             ([edit("A", .held, queued: 1, answered: 3), edit("B", .refused, queued: 4, answered: 5)], "B", ["B"]),
             ([edit("A", .held, queued: 1, answered: 3), edit("B", .refused, queued: 2, answered: 4)], "B", ["B"]),
-            // A text there took, or hasn't answered, replaces a refused one only when typed over it.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .taken, queued: 2, answered: 4)], nil, []),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .taken, queued: 4, answered: 5)], nil, ["A"]),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .unanswered, queued: 2)], "B", []),
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .unanswered, queued: 4)], "B", ["A"]),
-            // Each refused edit is judged by the text after it.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 2, answered: 6),
               edit("C", .refused, queued: 7, answered: 8)], "C", ["B", "C"]),
-            // The boundary includes a write queued exactly at the high-water mark.
             ([edit("A", .refused, queued: 1, answered: 3), edit("B", .refused, queued: 3, answered: 4)], "B", ["B"]),
-            // An answer recorded before the store tracked the boundary retains both texts.
             ([edit("A", .refused, queued: 1), edit("B", .refused, queued: 2, answered: 4)], "B", ["A", "B"]),
         ]
         for (queued, newest, lost) in cases {
@@ -267,7 +252,6 @@ import Testing
     }
 }
 
-/// A small, seeded generator, so a failing sequence can be run again from its seed.
 struct SeededRandom: RandomNumberGenerator {
     private var state: UInt64
     init(seed: UInt64) { state = seed }
@@ -280,25 +264,12 @@ struct SeededRandom: RandomNumberGenerator {
     }
 }
 
-/// Replays generated sequences of events and checks that every text the person typed survives: in a memo of the
-/// active library, in a memo Marfa holds, or among the unsent writes shown and given up at a sign-out without
-/// copying. Each sequence comes from a seed, printed with the steps when the check fails.
 @Suite struct TextInterleavingTests {
-    /// Offset the default ranges to replay additional, disjoint batches.
     static func seeds(_ range: ClosedRange<UInt64>) -> [UInt64] {
         let offset = ProcessInfo.processInfo.environment["MEMOS_SEED_OFFSET"].flatMap(UInt64.init) ?? 0
         return range.map { $0 &+ offset }
     }
 
-    /// Edits, creates and deletes, the editor's conflict answer, an App Intent appending, another app archiving a
-    /// memo Marfa took, drains with every verdict (accepted, conflicted, refused, deleted in Marfa, edits and new
-    /// memos given up or held back until sent again with the writes held behind them, unanswered while offline, and
-    /// new memos refused), the copy draining by itself between two edits, as the follow does, and the freeze a move
-    /// out reads under, all against one store over a fake copy. Under the freeze every text must be among the memos
-    /// a move out copies, or held by Marfa for a memo archived elsewhere, and only a text Marfa hasn't answered for
-    /// such a memo may stop the move out. Once Marfa answers everything,
-    /// every new memo it still holds back is counted among the changes that can't be sent.
-    ///
     /// The fake owns queue ordering, answers, held followers and withdrawal. Its recorded conflict receipts
     /// identify the bodies kept on siblings that it does not materialize.
     @Test(arguments: Self.seeds(1...64))
@@ -358,9 +329,8 @@ struct SeededRandom: RandomNumberGenerator {
             count += 1
             return "typed \(count)."
         }
-        /// What the app does with a save: the text stays in place, or becomes a memo of its own. What the store
-        /// queued decides what must survive, not what it returns: every text queued is required, and the baseline is
-        /// given up only when the queued write replaces it, as one for the memo itself or for the memo it moved to.
+        // What the store queued decides what must survive, not what it returns: every text queued is required, and the
+        // baseline is given up only when the queued write replaces it.
         func save(_ id: Memo.ID, _ text: String, expecting baseline: String?) async throws {
             let before = fake.writes.count
             let saved: Memo
@@ -385,19 +355,15 @@ struct SeededRandom: RandomNumberGenerator {
             }
         }
 
-        /// What a move out copies, read as `LibraryStore` reads it, or why it stops.
         func moveOut() async throws -> (stop: StorageError?, memos: [Memo]) {
             let exported: MarfaMemoStore.LocalExport
             do { exported = try await store.localExport() } catch let error as StorageError { return (error, []) }
             if let stop = try await store.textLeftBehind(exportedInstanceWrites: exported.instanceWrites) { return (stop, []) }
             return (nil, exported.memos)
         }
-        /// Text held for another instance is copied only after reading that instance, which this fake has none of.
         func heldForAnotherInstance() async throws -> Bool {
             try await !textHeldForAnotherInstance().isEmpty
         }
-        /// The texts the queue still keeps for a memo with a write held for another instance. They stay there until
-        /// the owner releases them, and a move out copies them after reading that instance.
         func textHeldForAnotherInstance() async throws -> Set<String> {
             let queue = try await fake.copy.queue.all()
             let items = Set(queue.filter { $0.verdict == .blocked(reason: .instanceChanged) }.compactMap(\.itemId))
@@ -496,7 +462,6 @@ struct SeededRandom: RandomNumberGenerator {
                 steps.append("Marfa \(held.map { "holds back edits of \(memo.id) as \($0)" } ?? "stops holding back edits of \(memo.id)")")
                 editAnswers.withLock { $0[memo.id.marfaID] = held }
             case 15:
-                // Another app sees a memo only once Marfa took it.
                 guard let memo, Int.random(in: 0..<4, using: &random) == 0,
                       existing.withLock({ $0.contains(memo.id.marfaID) }),
                       (try? await fake.copy.items.transition(memo.id.marfaID, to: .archived)) != nil else { continue }
@@ -574,10 +539,8 @@ struct SeededRandom: RandomNumberGenerator {
         }
     }
 
-    /// Moves into Marfa and out to the app's own file or a Markdown folder, edits on this Mac in each mode, edits
-    /// and new notes in Marfa, file times set ahead or back, and both sign-outs. The released fake handles
-    /// connected writes. A copy that goes offline after its fill uses a disposable on-disk store because
-    /// sign-out reads and confirms its unsent writes after closing it.
+    // The released fake handles connected writes. A copy that goes offline after its fill uses a disposable on-disk store
+    // because sign-out reads and confirms its unsent writes after closing it.
     @Test(arguments: Self.seeds(11...50))
     func everyTypedTextSurvivesMovesAndSignOuts(seed: UInt64) async throws {
         var random = SeededRandom(seed: seed)
@@ -637,7 +600,6 @@ struct SeededRandom: RandomNumberGenerator {
             count += 1
             return "\(prefix) \(count)."
         }
-        /// Typed texts are unique, so a save the rule allows always writes, and returns the text it wrote.
         func save(_ id: Memo.ID, _ text: String, expecting baseline: String?) async throws {
             do {
                 let saved = try await store.update(id, markdown: text, expecting: baseline)

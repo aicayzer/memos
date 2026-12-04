@@ -5,8 +5,8 @@ import Synchronization
 import Testing
 @testable import Memos
 
-/// Stands in for the copy's slice, which a fake copy doesn't keep. As in the core, a fill writes its tier in the step
-/// that clears the slice, so a fill that fails after it started leaves the new tier.
+// Stands in for the copy's slice, which a fake copy doesn't keep. As in the core, a fill writes its tier in the step
+// that clears the slice, so a fill that fails after it started leaves the new tier.
 final class SliceStandIn: Sendable {
     enum Failure: Sendable { case none, beforeStart, afterStart }
 
@@ -24,7 +24,6 @@ final class SliceStandIn: Sendable {
     var tier: SliceTier? { state.withLock { $0.tier } }
     var fills: [MarfaPlace.Tier] { state.withLock { $0.fills } }
 
-    /// Makes the next fill fail, or every fill while `always`.
     func fail(_ failure: Failure, always: Bool = false) { state.withLock { $0.failure = failure; $0.always = always } }
 
     var calls: MarfaMemoStore.CopyCalls {
@@ -43,9 +42,7 @@ final class SliceStandIn: Sendable {
     }
 }
 
-/// A copy that fails to fill, or can't answer.
 @Suite struct MarfaFillTests {
-    /// Stands in for the server's answer to a fill and for the clock between fills.
     private final class Fills: Sendable {
         private struct State {
             var failure: MarfaError?
@@ -63,7 +60,6 @@ final class SliceStandIn: Sendable {
         var delays: [Duration] { state.withLock { $0.delays } }
         func succeed() { state.withLock { $0.failure = nil } }
 
-        /// Ends the wait under way.
         func tick() {
             let held = state.withLock { state in
                 defer { state.held = [] }
@@ -95,7 +91,6 @@ final class SliceStandIn: Sendable {
 
     private static let refusedKey = MarfaError.copyExpired(reason: "credential_ended", message: "ended", server: nil)
 
-    /// The core can ask for a hydration again after it refused the key, as often as the store answers.
     private func askForFills(_ fake: FakeCopy, times: Int = 20) async throws {
         for turn in 0..<times {
             fake.sendUpdate(CopyUpdate(reread: .everything, connection: turn.isMultiple(of: 2) ? .needsHydration(nil) : .connecting))
@@ -190,7 +185,6 @@ final class SliceStandIn: Sendable {
     }
 }
 
-/// Changing the place and the tags for new memos while the memos are in Marfa.
 @Suite struct MarfaPlaceTests {
     private static let server = "https://marfa.invalid"
 
@@ -220,7 +214,6 @@ final class SliceStandIn: Sendable {
         #expect(cleared.marfa?.tags == [])
         let last = try await store.create(markdown: "Last\n")
         #expect(try await copy.items.get(last.id.marfaID)?.tags == [])
-        // The memos that were made before keep their tags.
         #expect(Set(try #require(try await copy.items.get(after.id.marfaID)).tags) == ["inbox", "from memos"])
     }
 
@@ -260,8 +253,7 @@ final class SliceStandIn: Sendable {
 
     // MARK: Place
 
-    /// The refill is a stand-in here, so this checks only what the library does around it: the queue is left alone,
-    /// and the memos shown and new memos follow the new place. `MarfaLiveTests` checks that a real refill keeps the write.
+    // The refill is a stand-in, so this checks only what the library does around it; `MarfaLiveTests` checks that a real refill keeps the write.
     @Test func aPlaceChangeLeavesTheQueueAloneAndShowsAndWritesTheNewPlace() async throws {
         let (store, root) = try await library()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -278,11 +270,9 @@ final class SliceStandIn: Sendable {
         let queued = try #require(try await store.marfaStore()).copy
         let writes = try await queued.queue.all().filter { $0.itemId == memo.id.marfaID }
         #expect(writes.contains { $0.body["tier"]?.string == "library" })
-        // New memos go to the new place.
         let fresh = try await store.create(markdown: "In the feed\n")
         #expect(try await queued.items.get(fresh.id.marfaID)?.tier == .feed)
         #expect(try await store.list(matching: nil).map(\.id) == [fresh.id])
-        // Choosing the library again shows the first memo.
         _ = try await store.setPlace(.library)
         #expect(try await store.list(matching: nil).map(\.id) == [memo.id])
         #expect(try await store.get(memo.id)?.markdown == "Still on its way\n")
@@ -374,7 +364,6 @@ final class SliceStandIn: Sendable {
         try await waitUntil { !slice.fills.isEmpty }
         try await waitUntil { await store.status().connection == .offline }
         #expect(await store.status().restoring == .library)
-        // Memos that aren't all there can't be copied out.
         await #expect(throws: StorageError.self) { try await store.allMemos() }
 
         slice.fail(.none)
@@ -468,8 +457,6 @@ final class SliceStandIn: Sendable {
         try await store.marfaStore()?.copy.items.get(id.marfaID)?.properties["body"]?.string
     }
 
-    /// The memo open when the place changes stays in the old place, so the window moves to one the new place shows
-    /// instead of saving the next edit as a new memo and saying the original was deleted.
     @MainActor @Test func theWindowLeavesTheOpenMemoWhenThePlaceChanges() async throws {
         let (store, root) = try await library()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -490,14 +477,12 @@ final class SliceStandIn: Sendable {
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed in the feed\n"])
         #expect(try await body(memo.id, in: store) == "In the library\n")
 
-        // Back in the library, the window moves to the library's memo, which kept its text.
         await model.setMarfaPlace(.library)
         #expect(model.current?.id == memo.id)
         #expect(editor.text == "In the library\n")
         #expect(model.textWarning == nil)
     }
 
-    /// The save before the change can keep an edit apart; its notice outlasts the change.
     @MainActor @Test func aNoticeFromTheSaveBeforeAPlaceChangeStays() async throws {
         let (store, root) = try await library()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -520,8 +505,6 @@ final class SliceStandIn: Sendable {
         #expect(model.current.map { $0.id.marfaID } != kept.id)
     }
 
-    /// Text typed while the place changes never reached the store, so it becomes a memo of the new place, and the
-    /// notice says where each text is.
     @MainActor @Test func textTypedWhileThePlaceChangesBecomesAMemoOfTheNewPlace() async throws {
         let typing = Mutex<(@MainActor () -> Void)?>(nil)
         let (store, root) = try await library(refill: { _, _ in

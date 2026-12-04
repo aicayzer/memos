@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import Memos
 
-/// The watcher asks for a revision every second. These cover what it must notice, and that an unchanged
-/// library is answered from file stamps alone.
 @Suite struct LibraryRevisionTests {
     private static let png = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 

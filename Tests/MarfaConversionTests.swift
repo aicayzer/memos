@@ -5,7 +5,6 @@ import Synchronization
 import Testing
 @testable import Memos
 
-/// Lets a test's hook reach the store it was given to.
 final class StoreHolder: Sendable {
     private let held = Mutex<LibraryStore?>(nil)
     var store: LibraryStore? {
@@ -14,15 +13,12 @@ final class StoreHolder: Sendable {
     }
 }
 
-/// What a write made from a test's hook came to.
 final class OutcomeBox: Sendable {
     private let held = Mutex<Result<Memo.ID, any Error>?>(nil)
     func set(_ outcome: Result<Memo.ID, any Error>) { held.withLock { $0 = outcome } }
     var value: Result<Memo.ID, any Error>? { held.withLock { $0 } }
 }
 
-/// Conversions into and out of Marfa through a real working copy, opened offline, as a person with no
-/// connection would have it.
 @Suite struct MarfaConversionTests {
     private static let server = "https://marfa.invalid"
 
@@ -65,7 +61,6 @@ final class OutcomeBox: Sendable {
         #expect(move.keptApart == 0)
         let moved = try await store.list(matching: nil)
         #expect(moved.count == before.count)
-        // Marfa holds none of them, so each takes a new ID; no create names an ID Marfa might hold unseen.
         #expect(Set(move.remapped.keys) == Set(before.map(\.id)))
         for memo in before {
             let id = try #require(move.remapped[memo.id])
@@ -136,9 +131,6 @@ final class OutcomeBox: Sendable {
         #expect(move.status.marfa?.tags == [])
     }
 
-    /// The memos went to Marfa and came back, so Marfa still holds them, and Marfa has notes of its own. No copy of
-    /// Marfa is left to say what it had, so a memo whose text differs is kept twice, whichever side changed later,
-    /// and nothing is sent over Marfa's text. A memo with the same text keeps Marfa's favorite.
     @Test func withNoRecordOfMarfaEveryDifferentMemoIsKeptTwiceAndItsOwnNotesStay() async throws {
         let past = Self.date(0)
         let future = Date.now.addingTimeInterval(86_400)
@@ -186,8 +178,6 @@ final class OutcomeBox: Sendable {
         #expect(!writes.contains { $0.kind == .updateItem })
     }
 
-    /// An edit made offline never reached Marfa, and the person gave it up when signing out after copying the
-    /// memos out. The edit is still this Mac's text, so moving in again after Marfa changed the memo keeps both.
     @Test func anEditGivenUpAtSignOutIsKeptWhenMovingInAgain() async throws {
         let (maker, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -215,13 +205,11 @@ final class OutcomeBox: Sendable {
         let moved = try await store.list(matching: nil)
         #expect(moved.first { $0.id == offline.id }?.markdown == "Edited in Marfa\n")
         #expect(moved.contains { $0.id != offline.id && $0.markdown == "Edited offline\n" })
-        // Nothing says which side changed a memo whose writes all reached Marfa, so it is kept twice too.
         #expect(moved.first { $0.id == untouched.id }?.markdown == "Also edited in Marfa\n")
         #expect(moved.contains { $0.id != untouched.id && $0.markdown == "Untouched here\n" })
         #expect(moved.count == 4)
     }
 
-    /// A locked keychain is not a reason to stop the library: the copy opens offline and says why.
     @Test func anUnreadableKeychainKeepsTheLibraryWorkingOffline() async throws {
         let (maker, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -246,8 +234,6 @@ final class OutcomeBox: Sendable {
         #expect(status.unsent > 0)
     }
 
-    /// A memo written while signing out without copying goes to the new library, or is refused back to the app.
-    /// It never lands in the copy being removed.
     @Test func aWriteDuringSignOutIsNeverLost() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-leaving-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -277,8 +263,6 @@ final class OutcomeBox: Sendable {
         #expect(try await store.marfaStore() == nil)
     }
 
-    /// When the copy can't be removed after the switch, it stays on this Mac as the retired Marfa library, so
-    /// whatever it still holds can be seen before it is given up.
     @Test func aCopyThatCantBeRemovedAfterSignOutIsKept() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-kept-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -358,8 +342,8 @@ final class OutcomeBox: Sendable {
         #expect(try await store.create(markdown: "A fresh start\n").id.isVersion7)
     }
 
-    /// The review's proof: after Copy and Sign Out no copy of Marfa is left, so nothing knows the text both last
-    /// held. A file time set ahead must not let this Mac's text write over what was typed in Marfa since.
+    // After Copy and Sign Out no copy of Marfa is left, so nothing knows the text both last held: a file time set ahead
+    // must not let this Mac's text write over what was typed in Marfa since.
     @Test func afterCopyAndSignOutAFileTimeSetAheadNeverWritesOverMarfa() async throws {
         let (maker, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -382,8 +366,6 @@ final class OutcomeBox: Sendable {
         #expect(!writes.contains { $0.kind == .updateItem })
     }
 
-    /// Another app changed a memo's file and set its time back, to before the memos left Marfa. The text is still
-    /// this Mac's own, so moving in keeps it beside Marfa's.
     @Test func aFileEditedWithItsTimeSetBackIsStillKept() async throws {
         let (maker, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -405,8 +387,6 @@ final class OutcomeBox: Sendable {
         #expect(Set(try await store.list(matching: nil).map(\.markdown)) == ["Original\n", "Edited by another app\n"])
     }
 
-    /// A memo Marfa refused to create is never lost: it stays listed with the reason while signed in, and Copy and
-    /// Sign Out keeps it as a memo.
     @Test(arguments: [Refusal(reason: "validation", code: "too_large", message: "The memo is too long."),
                       Refusal(reason: "invalid_properties", code: "invalid_properties", message: nil)])
     func aMemoMarfaRefusedSurvivesCopyAndSignOut(refusal: Refusal) async throws {
@@ -435,8 +415,6 @@ final class OutcomeBox: Sendable {
         #expect(await store.notSent(memo.id) == nil)
     }
 
-    /// Text saved while a drain is refusing its memo's create, with the move out freezing the copy before the drain
-    /// that would answer the edit, is in the library the move out writes, and Copy and Sign Out keeps it.
     @Test(.timeLimit(.minutes(1)))
     func textSavedWhileADrainRefusesItsMemoSurvivesCopyAndSignOut() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-refusing-\(UUID().uuidString)")
@@ -497,8 +475,6 @@ final class OutcomeBox: Sendable {
         return (store, marfa, fake, memo.id)
     }
 
-    /// An edit Marfa won't take until it is sent again, to a memo another app then archived, is kept as a memo of its
-    /// own, so the move out goes ahead with the text in it, offline as well as online.
     @Test(.timeLimit(.minutes(1)), arguments: [Verdict.dead, .blocked(reason: .serverRestored), .blocked(reason: .ancestorUnavailable)])
     func anEditMarfaHoldsBackForAMemoArchivedElsewhereIsKeptByTheMoveOut(held: Verdict) async throws {
         for online in [true, false] {
@@ -517,7 +493,6 @@ final class OutcomeBox: Sendable {
         }
     }
 
-    /// A text waiting for the person to sign in again still stops the move out, and says so.
     @Test(.timeLimit(.minutes(1)))
     func anEditWaitingForSignInForAMemoArchivedElsewhereStopsTheMoveOut() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-signin-\(UUID().uuidString)")
@@ -536,8 +511,6 @@ final class OutcomeBox: Sendable {
         #expect(try await store.status().mode == .marfa)
     }
 
-    /// A text on a spent key is released without a sign-in, so the move out that finds it unsent stops as for any text
-    /// Marfa may still take, and asks for no sign-in.
     @Test(.timeLimit(.minutes(1)))
     func anEditOnASpentKeyForAMemoArchivedElsewhereStopsTheMoveOutWithoutAskingForASignIn() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-spent-\(UUID().uuidString)")
@@ -557,8 +530,6 @@ final class OutcomeBox: Sendable {
         #expect(try await store.status().mode == .marfa)
     }
 
-    /// Whether the earlier Marfa library still holds unsent changes can't be told when it can't be read, so the
-    /// move in stops rather than give them up unseen.
     @Test func aRetiredLibraryThatCantBeReadStopsTheMoveIn() async throws {
         let (store, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -577,8 +548,6 @@ final class OutcomeBox: Sendable {
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Kept here\n"])
     }
 
-    /// Signing out without copying while an earlier Marfa library is still on this Mac would leave the current copy
-    /// nowhere to go if it couldn't be removed, so it refuses before switching.
     @Test func signingOutWithoutCopyingWaitsForTheEarlierLibrary() async throws {
         let (store, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

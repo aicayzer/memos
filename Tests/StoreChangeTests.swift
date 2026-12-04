@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import Memos
 
-/// A store whose file another process can change, as another process does.
 actor ChangeableStore: MemoStore {
     enum Recovery: CaseIterable, Sendable { case conflict, missing }
     var memos: [Memo]
@@ -112,7 +111,6 @@ actor ChangeableStore: MemoStore {
     }
     func deletePermanently(_ id: Memo.ID) { bin.removeAll { $0.id == id } }
 
-    /// What the other process did.
     func replace(_ id: Memo.ID, with markdown: String, favorite: Bool? = nil) {
         guard let index = memos.firstIndex(where: { $0.id == id }) else { return }
         memos[index].markdown = markdown
@@ -199,7 +197,6 @@ actor ChangeableStore: MemoStore {
         await store.replace(memo.id, with: "Changed elsewhere\n")
         model.storeChanged()
         await model.settle()
-        // The app's edit wins for this memo, and the window shows what the store then holds.
         #expect(await store.get(memo.id)?.markdown == "Typed here\n")
         #expect(model.current?.markdown == "Typed here\n")
         #expect(editor.reloaded.isEmpty)
@@ -378,8 +375,6 @@ actor ChangeableStore: MemoStore {
     }
 }
 
-/// Append to Memo never drops the text it was given: a memo that changed or went since it was read gets the text in
-/// a new memo, as a save from the window does, and the message says what happened.
 @Suite struct AppendToMemoTests {
     private let memo = Memo(id: UUID(), markdown: "Shopping\n", favorite: false, createdAt: .now, updatedAt: .now)
 

@@ -12,7 +12,6 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
 
     static let untitled = "Untitled"
 
-    /// The order every store lists memos in: favorites first, then most recently updated.
     static func listOrder(_ a: Memo, _ b: Memo) -> Bool {
         if a.favorite != b.favorite { return a.favorite }
         if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
@@ -20,7 +19,6 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
         return a.id.uuidString < b.id.uuidString
     }
 
-    /// The text added as a paragraph of its own: one blank line between, and the whole ending in a newline.
     static func appending(_ text: String, to markdown: String) -> String {
         var joined = markdown
         while joined.hasSuffix("\n\n") { joined.removeLast() }
@@ -29,7 +27,6 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
         return joined.hasSuffix("\n") ? joined : joined + "\n"
     }
 
-    /// The title as a file name: path separators become dashes and long titles are cut, with the markdown extension.
     static func fileName(for title: String) -> String {
         var name = title.replacing(/[\/:]/, with: "-").trimmingCharacters(in: .whitespaces)
         // 80 characters reads as a name; the byte bound keeps a run of emoji inside the file system's 255.
@@ -40,8 +37,6 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
         return name + ".md"
     }
 
-    /// A shortened title for confirmation dialogs: at most `limit` characters and an ellipsis. A cut inside a word
-    /// falls back to the end of the word before, unless that would give up most of the room.
     static func abbreviated(_ title: String, to limit: Int) -> String {
         guard title.count > limit else { return title }
         var cut = title.prefix(limit)
@@ -52,7 +47,6 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
         return cut.trimmingCharacters(in: .whitespaces) + "…"
     }
 
-    /// The first line as it reads, without its markdown: a quote or a list item titles the memo by its words.
     static func title(for markdown: String) -> String {
         for line in MarkdownDocument.body(of: markdown).split(whereSeparator: \.isNewline) {
             let text = plainText(of: line.prefix(300))
@@ -63,7 +57,6 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
 
     private static func plainText(of line: Substring) -> String {
         var text = Substring(line.trimmingCharacters(in: .whitespaces))
-        // Quotes and lists nest, as in `> - [ ] **Call**`; a heading's text is then plain.
         while let inner = withoutContainerMarker(text) { text = inner }
         if ["<br />", "<br>", "<br >", "<br/>"].contains(String(text)) { return "" }
         if text.hasPrefix("```") || text.hasPrefix("~~~") { return "" }
@@ -107,8 +100,7 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
         return Substring(inner.trimmingCharacters(in: .whitespaces))
     }
 
-    /// Compiled once: a regex literal inside a function is compiled again on every call. Regex is not marked
-    /// Sendable, but it never changes after it is built and stores its compiled program atomically.
+    // nonisolated(unsafe): Regex is not Sendable, but these never change after they are built.
     nonisolated(unsafe) private static let escapedPunctuation = /\\([!-\/:-@\[-`{-~])/
     nonisolated(unsafe) private static let codeSpan = /`([^`]+)`/
     nonisolated(unsafe) private static let inlineLink = /(!?)\[([^\[\]]*)\]\(([^()\s]*)\)/
@@ -125,7 +117,7 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
         plain = plain.replacing(codeSpan) { shielded($0.1) }
         plain = plain.replacing(inlineLink) { match in
             let text = String(match.2)
-            // An image's width rides in its alt text; the title is the words alone.
+            // An image's width rides in its alt text (`alt|300`); the title is the words alone.
             return match.1 == "!" ? text.replacing(imageWidth, with: "") : text
         }
         plain = plain.replacing(autolink) { String($0.1) }
@@ -157,7 +149,6 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
 }
 
 extension UUID {
-    /// Memo IDs are UUIDs on disk. The SDK generates their canonical UUIDv7 strings.
     static func memoID(at date: Date = .now) -> UUID {
         UUID(uuidString: ItemID.make(at: date))!
     }

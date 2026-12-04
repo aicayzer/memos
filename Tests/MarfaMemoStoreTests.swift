@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import Memos
 
-/// The fake copy knows only the item types it is given, so the catalog comes from a real copy opened offline.
+// The fake copy knows only the item types it is given, so the catalog comes from a real copy opened offline.
 enum MarfaFixture {
     static func noteType() async throws -> ItemType {
         let root = FileManager.default.temporaryDirectory.appending(path: "marfa-catalog-\(UUID().uuidString)")
@@ -21,7 +21,6 @@ enum MarfaFixture {
         MarfaPlace(server: "https://marfa.invalid", tier: .library, tags: tags, store: "")
     }
 
-    /// When every seeded item last changed in Marfa.
     static let changed = "2026-11-01T10:00:00.000Z"
 
     static func item(_ body: String, id: UUID = .memoID(), type: String = MarfaPlace.noteType, tier: Tier = .library,
@@ -35,7 +34,6 @@ enum MarfaFixture {
 
     static func date(_ text: String) throws -> Date { try Date(text, strategy: .iso8601) }
 
-    /// A store over a fake copy that drains as if a server were there.
     static func store(items: [Item] = [], place: MarfaPlace = place(),
                       calls: MarfaMemoStore.CopyCalls = .copy) async throws -> (MarfaMemoStore, FakeCopy, URL) {
         let fake = WorkingCopy.fake(items: items, itemTypes: [try await noteType()])
@@ -52,7 +50,6 @@ enum MarfaFixture {
     static func png(_ tail: UInt8) -> Data { Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, tail, 2, 3]) }
 }
 
-/// Answers whether something has happened yet, from any thread.
 final class Flag: Sendable {
     private let value = Mutex(false)
     func raise() { value.withLock { $0 = true } }
@@ -127,7 +124,6 @@ final class Flag: Sendable {
             let files = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
             #expect(!files.contains { $0.hasPrefix("replacement-read-") })
         }
-        // The replacement at a later event position takes the move: it reads the same identity, so the held drafts are copied.
         readServer.withLock { $0 = laterCursor }
         await library.reconnectMarfa()
         let later = try #require(try await library.marfaStore())
@@ -328,8 +324,6 @@ final class Flag: Sendable {
         }
     }
 
-    /// Marfa bins the images attached to a memo with it, so a delete that finds its item already in the bin, or gone,
-    /// has done what it was for: it is no problem, no change left unsent, and leaves the queue.
     @Test func aDeleteOfAnItemAlreadyInTheBinIsNoProblem() async throws {
         let seeded = MarfaFixture.item("Binned in another app\n")
         let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
@@ -351,7 +345,6 @@ final class Flag: Sendable {
         #expect(status.unsent == 0)
         #expect(try await store.copy.queue.all().filter { $0.kind == .deleteItem }.isEmpty)
 
-        // A delete refused for any other reason is still told.
         let kept = try await store.create(markdown: "Kept by Marfa\n")
         await store.drained()
         fake.verdict = { write in
@@ -429,8 +422,6 @@ final class Flag: Sendable {
         #expect(try await fake.copy.items.get(memo.id.marfaID)?.tags == ["work", MarfaPlace.favoriteTag])
     }
 
-    /// With no record of the text Marfa had when the memos left, a different text is kept apart whichever side's
-    /// time is later, so neither side is written over. Marfa last changed each seeded item at `MarfaFixture.changed`.
     @Test func withNoBaseADifferentTextIsAlwaysKeptApart() async throws {
         let older = try MarfaFixture.date("2026-10-01T10:00:00Z")
         let newer = try MarfaFixture.date("2026-12-01T10:00:00Z")
@@ -443,17 +434,13 @@ final class Flag: Sendable {
             Memo(id: ids[index], markdown: body, favorite: favorite, createdAt: older, updatedAt: updated)
         }
 
-        // Untouched on this Mac since the memos left Marfa: Marfa's text stays and nothing is added.
         #expect(try await store.bring(mac(0, "As it left Marfa\n", at: older), base: "As it left Marfa\n") == .keptMarfa)
-        // The same text, and a favorite Marfa doesn't have: Marfa's version wins, favorite included.
         #expect(try await store.bring(mac(1, "Edited in Marfa 1\n", favorite: true, at: newer), base: nil) == .keptMarfa)
-        // Changed on both: Marfa's version stays and this Mac's text becomes a separate memo.
         guard case .keptBoth(let apart)? = try? await store.bring(mac(2, "Edited on this Mac\n", favorite: true, at: older),
                                                                  base: "As it left Marfa\n") else {
             Issue.record("both changed, but the memo wasn't kept apart")
             return
         }
-        // No base, and this Mac's time is earlier, later, or as it left Marfa: both are kept every time.
         for (index, body, updated) in [(3, "Older here\n", older), (4, "# Later here\n", newer), (5, "As it left Marfa\n", older)] {
             guard case .keptBoth? = try? await store.bring(mac(index, body, at: updated), base: nil) else {
                 Issue.record("“\(body)” with no base wasn't kept apart")
@@ -472,8 +459,7 @@ final class Flag: Sendable {
         #expect(try await !fake.copy.queue.all().contains { $0.kind == .updateItem })
     }
 
-    /// With the body Marfa had when the memos left, each side's change is judged by its text, never by its time:
-    /// a file's time can move without its text changing, and Marfa's time is when it took a write.
+    // Times are varied to show they never decide: a file's time can move without its text changing, and Marfa's time is when it took a write.
     @Test func aBaseDecidesByTextWhateverTheTimes() async throws {
         let older = try MarfaFixture.date("2026-10-01T10:00:00Z")
         let newer = try MarfaFixture.date("2026-12-01T10:00:00Z")
@@ -486,18 +472,13 @@ final class Flag: Sendable {
             Memo(id: ids[index], markdown: body, favorite: favorite, createdAt: older, updatedAt: updated)
         }
 
-        // Both changed, and this Mac's later: Marfa's stays and this Mac's text is a memo of its own.
         guard case .keptBoth(let apart)? = try? await store.bring(mac(0, "A2\n", at: newer), base: "A\n") else {
             Issue.record("both changed, but the memo wasn't kept apart")
             return
         }
-        // Only Marfa changed, and this Mac's time moved on: Marfa's stays and nothing is sent.
         #expect(try await store.bring(mac(1, "A\n", favorite: true, at: newer), base: "A\n") == .keptMarfa)
-        // Only this Mac changed, though Marfa's time is later: this Mac's text goes to Marfa.
         #expect(try await store.bring(mac(2, "A, edited here\n", at: older), base: "A\n") == .updated)
-        // Neither changed, and this Mac's time moved on, as a Markdown file's does when it is touched: nothing is sent.
         #expect(try await store.bring(mac(3, "A\n", favorite: true, at: newer), base: "A\n") == .keptMarfa)
-        // Both changed to the same text: nothing to keep apart, and nothing to send.
         #expect(try await store.bring(mac(4, "B\n", at: newer), base: "A\n") == .keptMarfa)
 
         let memos = try await store.list(matching: nil)
@@ -512,7 +493,6 @@ final class Flag: Sendable {
         #expect(!writes.contains { [ids[0], ids[1], ids[3], ids[4]].map(\.marfaID).contains($0.itemId ?? "") })
     }
 
-    /// Memos keeps the title it wrote in step with the body, and leaves alone one another app set.
     @Test func aTitleSetByAnotherAppIsLeftAlone() async throws {
         let chosen = MarfaFixture.item("First line\n\nMore\n", title: "Chosen in another app")
         let ours = MarfaFixture.item("First line\n\nMore\n", title: "First line")
@@ -618,8 +598,6 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
-    /// An edit Marfa gave up on, to a memo another app archived, is kept as one memo, and stays one when Memos opens
-    /// the copy again, whether or not the queue could let go of the edit.
     @Test(.timeLimit(.minutes(1)), arguments: [Verdict.dead, .blocked(reason: .failingAlone)])
     func aHeldEditIsKeptOnceAcrossARelaunch(held: Verdict) async throws {
         let seeded = MarfaFixture.item("Seeded\n")
@@ -654,8 +632,6 @@ final class Flag: Sendable {
         #expect(try await again.textLeftBehind() == nil)
     }
 
-    /// An edit Marfa holds back until it is sent again, to a memo the copy still shows, is kept as a memo of its own,
-    /// and the memo goes back to the text Marfa holds once the queue lets go of the edit.
     @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.ancestorUnavailable, .conflictUnresolved, .failingAlone])
     func aHeldEditToAShownMemoBecomesItsOwnMemo(reason: BlockedReason) async throws {
         let seeded = MarfaFixture.item("Seeded\n")
@@ -673,8 +649,6 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
-    /// An edit Marfa holds back, typed before Marfa's refusal of the edit ahead of it came back, was typed over the
-    /// refused text, so only the held edit is kept, and the refused one is let go of without a word.
     @Test(.timeLimit(.minutes(1)))
     func aHeldEditTypedOverARefusedOneIsKeptAlone() async throws {
         let seeded = MarfaFixture.item("Seeded\n")
@@ -704,10 +678,7 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
-    /// Two edits to one memo that Marfa doesn't take, each refused or held back. The copy drains by itself, as the
-    /// follow does, so both answers are in the queue when Memos reads it, here at the freeze before a move out. An
-    /// edit typed after the first's refusal came back was typed over Marfa's text, so both texts are kept; one typed
-    /// before it, or while the copy still showed a held text, holds the first text, so only it is kept.
+    // The copy drains by itself, as the follow does, so both answers are in the queue when Memos reads it at the freeze.
     @Test(.timeLimit(.minutes(1)), arguments: [
         (Verdict.refused(MarfaMemoStoreTests.refusals[0]), Verdict.refused(MarfaMemoStoreTests.refusals[0]), true, ["First\n", "Second\n"]),
         (.refused(MarfaMemoStoreTests.refusals[0]), .refused(MarfaMemoStoreTests.refusals[0]), false, ["Second\n"]),
@@ -766,9 +737,7 @@ final class Flag: Sendable {
         return .held
     }
 
-    /// A held edit stays in the queue, counted and told, while the later edit typed over it hasn't reached Marfa, so
-    /// withdrawing it can't put Marfa's older text back over that edit. Once Marfa takes the later edit, the held one
-    /// is withdrawn without a new memo, since nothing was lost.
+    // Withdrawing the held edit before the later edit reaches Marfa would put Marfa's older text back over that edit.
     @Test(.timeLimit(.minutes(1)))
     func aHeldEditIsWithdrawnOnceMarfaTakesTheEditAfterIt() async throws {
         let seeded = MarfaFixture.item("Seeded\n")
@@ -800,8 +769,6 @@ final class Flag: Sendable {
         #expect(await store.status().stuck.isEmpty)
     }
 
-    /// Behind a held edit the core sends the later edit in the same pass, and Marfa takes it; nothing is kept apart
-    /// and nothing is told.
     @Test(.timeLimit(.minutes(1)), arguments: [Verdict.blocked(reason: .failingAlone), .dead])
     func anEditTakenBehindAHeldOneLeavesNothingBehind(held: Verdict) async throws {
         let seeded = MarfaFixture.item("Seeded\n")
@@ -824,8 +791,6 @@ final class Flag: Sendable {
         #expect(status.stuck.isEmpty)
     }
 
-    /// A lost edit's new memo is queued before its images are attached, so an image that can't be attached leaves the
-    /// text saved, and the words say only what failed.
     @Test(.timeLimit(.minutes(1)))
     func aLostEditWhoseImageCantBeAttachedIsStillInANewMemo() async throws {
         let png = MarfaFixture.png(9)
@@ -849,13 +814,9 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
 
-    /// A change that stays in the queue because Marfa refused it, holds it back for a reason only a release clears, or
-    /// waits for the person to sign in again is counted by why, with the changes waiting behind it, and said in words.
-    /// One on a spent key is none of these: Memos releases it at once, so it is not counted as stuck.
     @Test(.timeLimit(.minutes(1)), arguments: [
         (Verdict.refused(MarfaMemoStoreTests.refusals[0]), [MarfaStatus.Stuck.refused: 2], ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."]),
         (.blocked(reason: .failingAlone), [.heldBack: 2], ["2 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."]),
-        // The edit behind a dead create is refused unsent, and kept as a memo of its own.
         (.dead, [.heldBack: 1], ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."]),
         (.blocked(reason: .credentialRefused), [.signIn: 2], ["2 changes are waiting. Sign in again to send them."]),
         (.blocked(reason: .keySpent), [:], []),
@@ -878,8 +839,6 @@ final class Flag: Sendable {
         #expect(status.stuckLines == lines)
     }
 
-    /// A delete or a restore held for another instance holds no text, and the instance now there never gets it, so
-    /// Settings must not say Memos keeps its text.
     @Test(.timeLimit(.minutes(1)), arguments: [WriteKind.deleteItem, .restoreItem])
     func aHeldDeleteOrRestoreIsNotSaidToHoldText(kind: WriteKind) async throws {
         let seeded = MarfaFixture.item("Confirmed\n")
@@ -914,7 +873,6 @@ final class Flag: Sendable {
 
     private static func body(of write: QueuedWrite) -> String? { write.body["properties"]?.object?["body"]?.string }
 
-    /// A text waiting for the person to sign in again, or under a spent key, stays the memo's text: it is not kept apart.
     @Test(.timeLimit(.minutes(1)), arguments: [BlockedReason.credentialRefused, .keySpent])
     func anEditWaitingOnTheKeyStaysTheMemosText(reason: BlockedReason) async throws {
         let seeded = MarfaFixture.item("Seeded\n")
@@ -930,9 +888,6 @@ final class Flag: Sendable {
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
     }
 
-    /// A spent key holds an answer that applied none of the write (`queue-and-verdicts/release-fresh-key`), so the
-    /// store releases the write as soon as a drain answers it so, with no sign-in, and drains again. Until the drain
-    /// sends it, it counts as a change that can still go, not as one waiting for a sign-in.
     @Test(.timeLimit(.minutes(1)))
     func aWriteOnASpentKeyIsReleasedAtOnceAndDrainedAgain() async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
@@ -1013,7 +968,6 @@ final class Flag: Sendable {
         await store.close()
     }
 
-    /// A write left on a spent key by an earlier run is released when the store starts, before any sign-in.
     @Test(.timeLimit(.minutes(1)))
     func aWriteLeftOnASpentKeyIsReleasedWhenTheStoreStarts() async throws {
         let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
@@ -1033,8 +987,6 @@ final class Flag: Sendable {
         #expect(await store.status().stuck.isEmpty)
     }
 
-    /// An update returns the memo with the text it queued, so the app moves its baseline and the editor keeps what
-    /// was typed, even when the drain it starts refuses the edit, or the memo's create, before it returns.
     @Test(.timeLimit(.minutes(1)))
     func anUpdateReturnsTheTextItQueued() async throws {
         for round in 0..<40 {
@@ -1325,7 +1277,6 @@ final class Flag: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// The follow is not started. The fake copy refuses the image, the create throws, and the queued text still counts.
     @Test func aCreateWhoseImageCantBeAttachedStillCounts() async throws {
         let png = MarfaFixture.png(4)
         let path = "\(ImageReference.folder)/\(MarfaMemoStore.digest(png)).png"
@@ -1343,7 +1294,6 @@ final class Flag: Sendable {
         await store.close()
     }
 
-    /// The same failure on an edit: the text is queued, the image is refused, and the count includes the edit.
     @Test func anEditWhoseImageCantBeAttachedStillCounts() async throws {
         let seeded = MarfaFixture.item("Seeded\n")
         let png = MarfaFixture.png(5)
@@ -1368,7 +1318,6 @@ final class Flag: Sendable {
     static let refusals = [Refusal(reason: "validation", code: "too_large", message: "The memo is too long."),
                            Refusal(reason: "invalid_properties", code: "invalid_properties", message: nil)]
 
-    /// Queues a memo with an edit and a favorite while offline, then has Marfa refuse its create.
     private func refusedMemo(_ refusal: Refusal) async throws -> (MarfaMemoStore, FakeCopy, URL, Memo.ID) {
         let (store, fake, cache) = try await MarfaFixture.store()
         fake.verdict = { _ in nil }
@@ -1499,8 +1448,6 @@ final class Flag: Sendable {
         #expect(try await !fake.copy.queue.all().contains { $0.itemId == id.marfaID })
     }
 
-    /// Marfa deleted a memo with an edit on the way, and then refused the new memo that edit became. The text stays
-    /// listed, and nothing claims it was saved.
     @Test func aLostEditWhoseNewMemoIsRefusedStaysListed() async throws {
         let seeded = MarfaFixture.item("Open in the editor\n")
         let (store, fake, cache) = try await MarfaFixture.store(items: [seeded])
@@ -1527,7 +1474,6 @@ final class Flag: Sendable {
         await store.thaw()
     }
 
-    /// A store whose read of the instance now there answers from the given statuses and rows.
     private static func storeReading(
         _ seeded: Item, frozen: Status, read: Status
     ) async throws -> (MarfaMemoStore, FakeCopy, URL) {
@@ -1749,7 +1695,6 @@ final class Flag: Sendable {
         #expect(try await fake.copy.queue.all().count == 1)
     }
 
-    /// Memos keeps notes, and only notes: the place names no type, and the grant asks for no other.
     @Test func thePlaceKeepsOnlyNotes() throws {
         let place = MarfaFixture.place()
         let encoded = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(place)) as? [String: Any])
@@ -1800,7 +1745,6 @@ final class Flag: Sendable {
 
 private struct FailedCountRead: Error {}
 
-/// The first caller waits until `resume()`. Later callers return at once.
 private final class RefreshHold: Sendable {
     private struct State {
         var holding: CheckedContinuation<Void, Never>?
@@ -1850,7 +1794,7 @@ private final class RefreshHold: Sendable {
     }
 }
 
-/// Parks each refresh until that arrival is released. `releaseAll` lets a late arrival through.
+// Parks each refresh until that arrival is released. `releaseAll` lets a late arrival through.
 private final class QueuedPause: Sendable {
     private struct State {
         var next = 0
@@ -1911,7 +1855,6 @@ private final class QueuedPause: Sendable {
     }
 }
 
-/// The first of "the refresh is waiting" and "the older create returned".
 private final class WaitNotice: Sendable {
     private struct State {
         var continuation: CheckedContinuation<Bool, Never>?
@@ -1947,7 +1890,7 @@ private final class WaitNotice: Sendable {
     }
 }
 
-/// Polls an actor's state that a background task settles.
+// Polls an actor's state that a background task settles.
 func waitUntil(timeout: Duration = .seconds(10), _ condition: @Sendable () async throws -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while try await !condition() {
